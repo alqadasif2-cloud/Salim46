@@ -547,13 +547,13 @@ class MainActivity : ComponentActivity() {
                 }
                 JSONObject().apply {
                     put("versionCode", vCode)
-                    put("versionName", pkgInfo.versionName ?: "1.3.6")
+                    put("versionName", pkgInfo.versionName ?: "1.3.5")
                     put("applicationId", packageName)
                     put("isAndroidNative", true)
                     put("sdkInt", Build.VERSION.SDK_INT)
                 }.toString()
             } catch (_: Throwable) {
-                """{"versionCode":20,"versionName":"1.3.6","applicationId":"$packageName","isAndroidNative":true,"sdkInt":${Build.VERSION.SDK_INT}}"""
+                """{"versionCode":21,"versionName":"1.3.5","applicationId":"$packageName","isAndroidNative":true,"sdkInt":${Build.VERSION.SDK_INT}}"""
             }
         }
 

@@ -2880,20 +2880,25 @@
 
     if (!snap.scrolled && existingDiv) {
       snap.scrolled = true;
+      var snapToDivider = function () {
+        try {
+          if (!existingDiv || !existingDiv.isConnected || !container.isConnected) return;
+          var cRect = container.getBoundingClientRect();
+          var dRect = existingDiv.getBoundingClientRect();
+          var targetTop = container.scrollTop + (dRect.top - cRect.top) - Math.max(0, (container.clientHeight - dRect.height) / 2);
+          container.scrollTop = Math.max(0, targetTop);
+          container.dataset.salimAtBottom = '0';
+        } catch (_) {}
+      };
+      snapToDivider();
+      window.requestAnimationFrame(snapToDivider);
       window.setTimeout(function () {
         try {
-          if (existingDiv && existingDiv.isConnected) {
-            existingDiv.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          if (window.__SALIM_HOLD_AUTO_SCROLL === chId) {
+            window.__SALIM_HOLD_AUTO_SCROLL = null;
           }
         } catch (_) {}
-        window.setTimeout(function () {
-          try {
-            if (window.__SALIM_HOLD_AUTO_SCROLL === chId) {
-              window.__SALIM_HOLD_AUTO_SCROLL = null;
-            }
-          } catch (_) {}
-        }, 550);
-      }, 120);
+      }, 450);
     }
 
     if (!snap.markedRead) {

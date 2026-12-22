@@ -9,8 +9,8 @@ export const SAMI_INSTALLED_BASELINE_VERSION_CODE = 16;
 export const SAMI_INSTALLED_BASELINE_VERSION_NAME = '1.3.2';
 
 const SIGNING_CERT_SHA256 =
-  'A5:72:42:C8:38:22:CE:E1:94:DF:80:BC:87:C5:F0:7C:F4:4B:91:CA:52:99:93:37:A6:BA:5D:87:CD:71:BC:B6';
-const SIGNING_CERT_HEX = 'a57242c83822cee194df80bc87c5f07cf44b91ca52999337a6ba5d87cd71bcb6';
+  '0D:63:B2:B2:24:6D:8A:3A:B5:3D:0A:DE:6F:C7:22:22:5E:82:C7:45:DA:02:D3:4C:9E:E9:01:4F:2A:89:4A:3F';
+const SIGNING_CERT_HEX = '0d63b2b2246d8a3ab53d0ade6fc722225e82c745da02d34c9ee9014f2a894a3f';
 
 export function getOfficialSalimSigningKeyStatus() {
   const keyPath = path.resolve('app/sami-signing-key.p12');
@@ -20,7 +20,7 @@ export function getOfficialSalimSigningKeyStatus() {
     available: exists,
     sha256Fingerprint: SIGNING_CERT_SHA256,
     sha256Hex: SIGNING_CERT_HEX,
-    subject: 'CN=Salim Trading Challenge Tracker, OU=Salim Dev, O=Salim, C=YE',
+    subject: 'CN=Sami Trading Challenge, OU=Mobile, O=Sami, L=Riyadh, ST=Riyadh, C=SA',
     error: exists ? null : 'Key file not found at app/sami-signing-key.p12',
   };
 }

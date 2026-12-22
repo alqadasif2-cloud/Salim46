@@ -12,8 +12,8 @@ android {
         applicationId = "com.salim.tradingchallengetracker"
         minSdk = 21
         targetSdk = 34
-        versionCode = 20
-        versionName = "1.3.6"
+        versionCode = 21
+        versionName = "1.3.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -38,28 +38,20 @@ android {
                 enableV1Signing = true
                 enableV2Signing = true
                 enableV3Signing = true
+            } else {
+                throw GradleException("Official signing keystore missing at app/sami-signing-key.p12; refusing to build with a mismatched key.")
             }
         }
     }
 
     buildTypes {
         debug {
-            val keyPath = file("${project.projectDir}/sami-signing-key.p12")
-            val keystoreFile = if (keyPath.exists()) keyPath else file("sami-signing-key.p12")
-            if (keystoreFile.exists()) {
-                signingConfig = signingConfigs.getByName("salimUniversal")
-            }
+            signingConfig = signingConfigs.getByName("salimUniversal")
         }
         release {
             isMinifyEnabled = false
             isShrinkResources = false
-            val keyPath = file("${project.projectDir}/sami-signing-key.p12")
-            val keystoreFile = if (keyPath.exists()) keyPath else file("sami-signing-key.p12")
-            if (keystoreFile.exists()) {
-                signingConfig = signingConfigs.getByName("salimUniversal")
-            } else {
-                signingConfig = signingConfigs.getByName("debug")
-            }
+            signingConfig = signingConfigs.getByName("salimUniversal")
         }
     }
 

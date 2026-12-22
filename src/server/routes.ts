@@ -242,8 +242,8 @@ apiRouter.get('/health', (_req: Request, res: Response) => {
     ok: true,
     status: 'online',
     service: 'salim-api',
-    version: '1.3.6',
-    versionCode: 20,
+    version: '1.3.5',
+    versionCode: 21,
     runtimeMode: process.env.NODE_ENV === 'production' ? 'production' : 'development',
     serverlessPlatform: isRunningOnVercel() ? 'vercel' : 'node',
     fcmCredentialMode: credentialMode,
@@ -1791,7 +1791,7 @@ apiRouter.post('/app-updates/publish-firebase', async (req: Request, res: Respon
     let vCode = clientVerCode ? Math.floor(Number(clientVerCode)) : currentCode + 1;
     let vName = clientVerName ? String(clientVerName).trim() : `1.4.${vCode - 15}`;
     let sha = (clientSha || computedSha).toLowerCase();
-    let certSha = clientCertSha || 'A5:72:42:C8:38:22:CE:E1:94:DF:80:BC:87:C5:F0:7C:F4:4B:91:CA:52:99:93:37:A6:BA:5D:87:CD:71:BC:B6';
+    let certSha = clientCertSha || '0D:63:B2:B2:24:6D:8A:3A:B5:3D:0A:DE:6F:C7:22:22:5E:82:C7:45:DA:02:D3:4C:9E:E9:01:4F:2A:89:4A:3F';
 
     if (finalApkBuffer) {
       const inspectRes = await inspectApkBuffer({
