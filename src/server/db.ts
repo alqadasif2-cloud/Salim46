@@ -212,6 +212,7 @@ interface LocalDiskStore {
   globalDistributionEnabled?: boolean;
   channelViewsConfig?: ChannelViewsAutoConfig;
   channelBanners?: ChannelBannerRecord[];
+  channelReadStates?: Record<string, Record<string, ChannelReadState>>;
   aiAssistant?: {
     threads?: Record<string, any>;
     messages?: any[];
@@ -219,6 +220,24 @@ interface LocalDiskStore {
     pendingActions?: Record<string, any>;
     auditLogs?: any[];
   };
+}
+
+export interface ChannelReadState {
+  lastReadTimestamp: number;
+  lastReadMessageId?: string | null;
+  updatedAt: number;
+}
+
+export interface ChannelUnreadSummaryItem {
+  channelId: string;
+  unreadCount: number;
+  firstUnreadMessageId: string | null;
+  firstUnreadTimestamp: number | null;
+  lastReadTimestamp: number;
+  lastReadMessageId: string | null;
+  latestMessageTimestamp: number;
+  latestMessageId: string | null;
+  unreadMessageIds: string[];
 }
 
 function loadLocalDiskStore(): LocalDiskStore {
@@ -2222,6 +2241,242 @@ export async function recordChannelMessagesViews(
   }
 
   return results;
+}
+
+function isSafeRecordKey(key: string): boolean {
+  return Boolean(key) && key !== '__proto__' && key !== 'constructor' && key !== 'prototype' && key.length <= 160;
+}
+
+export async function getChannelReadStatesForUser(userId: number): Promise<Record<string, ChannelReadState>> {
+  const uid = Math.floor(Number(userId || 0));
+  const merged: Record<string, ChannelReadState> = Object.create(null);
+  if (!Number.isFinite(uid) || uid <= 0 || uid >= 9_000_000) {
+    return merged;
+  }
+  const userKey = String(uid);
+
+  const mergeEntry = (chId: string, incoming: any) => {
+    if (!isSafeRecordKey(chId) || !incoming || typeof incoming !== 'object') return;
+    const ts = Math.floor(Number(incoming.lastReadTimestamp || 0));
+    const upd = Math.floor(Number(incoming.updatedAt || 0));
+    if (!Number.isFinite(ts) || ts <= 0) return;
+    const msgId = typeof incoming.lastReadMessageId === 'string' && incoming.lastReadMessageId.trim()
+      ? incoming.lastReadMessageId.trim().slice(0, 160)
+      : null;
+    const prev = merged[chId];
+    if (!prev || ts > prev.lastReadTimestamp || (ts === prev.lastReadTimestamp && upd >= prev.updatedAt)) {
+      merged[chId] = {
+        lastReadTimestamp: ts,
+        lastReadMessageId: msgId || prev?.lastReadMessageId || null,
+        updatedAt: Math.max(prev?.updatedAt || 0, upd || Date.now()),
+      };
+    }
+  };
+
+  const localBucket = diskStore.channelReadStates?.[userKey];
+  if (localBucket && typeof localBucket === 'object') {
+    for (const [chId, entry] of Object.entries(localBucket)) {
+      mergeEntry(chId, entry);
+    }
+  }
+
+  if (firestoreClient) {
+    try {
+      const snap = await firestoreClient
+        .collection('counters')
+        .doc(`ch_read_state_${userKey}`)
+        .get()
+        .catch(() => null);
+      if (snap && snap.exists) {
+        const data = snap.data() || {};
+        const states = data.channels && typeof data.channels === 'object' ? data.channels : {};
+        for (const [chId, entry] of Object.entries(states)) {
+          mergeEntry(chId, entry);
+        }
+      }
+    } catch (err: any) {
+      console.warn('[Salim DB] Firestore read states load notice:', err?.message || err);
+    }
+  }
+
+  return merged;
+}
+
+export async function markChannelReadForUser(
+  userId: number,
+  channelId: string,
+  requestedTimestamp?: number,
+  requestedMessageId?: string | null
+): Promise<ChannelReadState> {
+  const uid = Math.floor(Number(userId || 0));
+  const cleanChannelId = String(channelId || '').trim().slice(0, 160);
+  if (!Number.isFinite(uid) || uid <= 0 || uid >= 9_000_000) {
+    throw new Error('معرف المستخدم غير صالح');
+  }
+  if (!isSafeRecordKey(cleanChannelId)) {
+    throw new Error('معرف القناة غير صالح');
+  }
+
+  const now = Date.now();
+  const messages = await getChannelMessages(cleanChannelId, 200);
+  const eligible = messages.filter((m) => m && m.id && !m.isDeleted);
+  const latestMsg = eligible.length > 0 ? eligible[eligible.length - 1] : null;
+  const latestTs = latestMsg ? Number(latestMsg.timestamp || 0) : 0;
+
+  let nextTs = Math.floor(Number(requestedTimestamp || 0));
+  if (!Number.isFinite(nextTs) || nextTs <= 0) {
+    nextTs = latestTs > 0 ? latestTs : now;
+  }
+  // Clamp timestamp so callers cannot suppress future incoming messages.
+  const maxAllowedTs = Math.max(latestTs, now + 5_000);
+  if (nextTs > maxAllowedTs) {
+    nextTs = maxAllowedTs;
+  }
+
+  let nextMsgId: string | null = null;
+  if (typeof requestedMessageId === 'string' && requestedMessageId.trim()) {
+    const cleanReqId = requestedMessageId.trim().slice(0, 160);
+    const matched = eligible.find((m) => String(m.id) === cleanReqId);
+    if (matched) {
+      nextMsgId = String(matched.id);
+      if (Number(matched.timestamp || 0) > nextTs) {
+        nextTs = Number(matched.timestamp);
+      }
+    }
+  }
+  if (!nextMsgId && latestMsg && latestTs <= nextTs) {
+    nextMsgId = String(latestMsg.id);
+  }
+
+  const userKey = String(uid);
+  const existingMap = await getChannelReadStatesForUser(uid);
+  const prev = existingMap[cleanChannelId];
+
+  // Never rewind read progress backward.
+  const finalTs = prev ? Math.max(prev.lastReadTimestamp, nextTs) : nextTs;
+  const finalMsgId = prev && prev.lastReadTimestamp > nextTs
+    ? (prev.lastReadMessageId || null)
+    : (nextMsgId || prev?.lastReadMessageId || null);
+
+  // Skip no-op writes when read state did not advance
+  if (prev && prev.lastReadTimestamp === finalTs && (prev.lastReadMessageId || null) === finalMsgId) {
+    return prev;
+  }
+
+  const nextState: ChannelReadState = {
+    lastReadTimestamp: finalTs,
+    lastReadMessageId: finalMsgId,
+    updatedAt: now,
+  };
+
+  if (!diskStore.channelReadStates || typeof diskStore.channelReadStates !== 'object') {
+    diskStore.channelReadStates = {};
+  }
+  if (!diskStore.channelReadStates[userKey] || typeof diskStore.channelReadStates[userKey] !== 'object') {
+    diskStore.channelReadStates[userKey] = {};
+  }
+  diskStore.channelReadStates[userKey][cleanChannelId] = nextState;
+  saveLocalDiskStore(diskStore);
+
+  if (firestoreClient) {
+    try {
+      await firestoreClient
+        .collection('counters')
+        .doc(`ch_read_state_${userKey}`)
+        .set(
+          {
+            userId: uid,
+            updatedAt: now,
+            channels: {
+              [cleanChannelId]: nextState,
+            },
+          },
+          { merge: true }
+        );
+    } catch (err: any) {
+      console.warn('[Salim DB] Firestore read state save notice:', err?.message || err);
+    }
+  }
+
+  return nextState;
+}
+
+export async function getChannelsUnreadSummaryForUser(
+  userId: number,
+  role: string,
+  isGuest = false
+): Promise<Record<string, ChannelUnreadSummaryItem>> {
+  const uid = Math.floor(Number(userId || 0));
+  const summary: Record<string, ChannelUnreadSummaryItem> = Object.create(null);
+  if (!Number.isFinite(uid) || uid <= 0 || uid >= 9_000_000 || isGuest) {
+    return summary;
+  }
+
+  const [channels, readStates] = await Promise.all([
+    getChannelsForUser(uid, role),
+    getChannelReadStatesForUser(uid),
+  ]);
+
+  const isOwner = role === 'owner' || uid === 1;
+  const viewerKey = `u_${uid}`;
+
+  const accessibleChannels = channels.filter((ch) => {
+    if (!ch || !ch.id || !isSafeRecordKey(ch.id)) return false;
+    if (isOwner) return true;
+    if (isChannelOpenPublic(ch)) return true;
+    const allowed = Array.isArray(ch.allowedMemberIds) ? ch.allowedMemberIds.map(Number) : [];
+    const members = Array.isArray(ch.memberIds) ? ch.memberIds.map(Number) : [];
+    return allowed.includes(uid) || members.includes(uid);
+  });
+
+  await Promise.all(
+    accessibleChannels.map(async (ch) => {
+      try {
+        const rawMessages = await getChannelMessages(ch.id, 200);
+        const eligible = rawMessages
+          .filter((m) => m && m.id && !m.isDeleted)
+          .sort((a, b) => Number(a.timestamp || 0) - Number(b.timestamp || 0) || String(a.id).localeCompare(String(b.id)));
+
+        const state = readStates[ch.id];
+        const lastReadTs = state ? Number(state.lastReadTimestamp || 0) : 0;
+        const lastReadMsgId = state?.lastReadMessageId ? String(state.lastReadMessageId) : null;
+        const hasExplicitState = lastReadTs > 0;
+
+        const unread = eligible.filter((m) => {
+          if (Number(m.senderId) === uid) return false;
+          const ts = Number(m.timestamp || 0);
+          const id = String(m.id);
+          const viewedArr = Array.isArray(m.viewedBy) ? m.viewedBy.map(String) : [];
+          if (hasExplicitState) {
+            if (ts > lastReadTs) return true;
+            if (ts === lastReadTs && lastReadMsgId && id !== lastReadMsgId && !viewedArr.includes(viewerKey)) {
+              return true;
+            }
+            return false;
+          }
+          // First-time bootstrap before user has a saved read state: rely on viewedBy
+          return !viewedArr.includes(viewerKey);
+        });
+
+        const latestMsg = eligible.length > 0 ? eligible[eligible.length - 1] : null;
+        summary[ch.id] = {
+          channelId: ch.id,
+          unreadCount: unread.length,
+          firstUnreadMessageId: unread.length > 0 ? String(unread[0].id) : null,
+          firstUnreadTimestamp: unread.length > 0 ? Number(unread[0].timestamp || 0) : null,
+          lastReadTimestamp: lastReadTs,
+          lastReadMessageId: lastReadMsgId,
+          latestMessageTimestamp: latestMsg ? Number(latestMsg.timestamp || 0) : 0,
+          latestMessageId: latestMsg ? String(latestMsg.id) : null,
+          unreadMessageIds: unread.slice(0, 50).map((m) => String(m.id)),
+        };
+      } catch (err: any) {
+        console.warn(`[Salim DB] Unread summary notice for ${ch.id}:`, err?.message || err);
+      }
+    })
+  );
+
+  return summary;
 }
 
 export async function toggleChannelMessageReaction(

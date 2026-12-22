@@ -25,6 +25,8 @@ import {
   getChannelMessages,
   saveChannelMessage,
   recordChannelMessagesViews,
+  getChannelsUnreadSummaryForUser,
+  markChannelReadForUser,
   getChannelViewsAutoConfig,
   saveChannelViewsAutoConfig,
   applyChannelViewsToLastMessages,
@@ -103,9 +105,11 @@ import {
   cancelPendingAction,
   confirmPendingAction,
   getAiAssistantState,
+  getVoiceDispatchTargets,
   processOwnerAiChat,
   resetOwnerAiConversation,
   resolveInteractionAccountsChoice,
+  sendVoiceMessageViaAi,
   updateDraftItems,
   verifyMainOwnerLive,
 } from './aiAssistant.ts';
@@ -559,6 +563,45 @@ apiRouter.post('/channels', async (req: Request, res: Response) => {
     return res.json({ success: true, channel: channelRecord });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'فشل إنشاء القناة' });
+  }
+});
+
+apiRouter.get('/channels/unread-summary', async (req: Request, res: Response) => {
+  try {
+    const user = await requireVerifiedJwtUser(req, res);
+    if (!user) return;
+    const summary = await getChannelsUnreadSummaryForUser(user.id, user.role, user.isGuest);
+    return res.json({ success: true, summary, serverTime: Date.now() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'فشل جلب ملخص الرسائل غير المقروءة' });
+  }
+});
+
+apiRouter.post('/channels/:channelId/mark-read', async (req: Request, res: Response) => {
+  try {
+    const user = await requireVerifiedJwtUser(req, res);
+    if (!user) return;
+    const channelId = String(req.params.channelId || '').trim();
+    if (
+      !channelId ||
+      channelId.length > 160 ||
+      channelId === '__proto__' ||
+      channelId === 'constructor' ||
+      channelId === 'prototype'
+    ) {
+      return res.status(400).json({ error: 'معرف القناة غير صالح' });
+    }
+    const access = await checkChannelAccess(channelId, user);
+    if (!access.allowed) {
+      return res.status(403).json({ error: access.error });
+    }
+    const body = req.body || {};
+    const lastReadTimestamp = body.lastReadTimestamp !== undefined ? Number(body.lastReadTimestamp) : undefined;
+    const lastReadMessageId = typeof body.lastReadMessageId === 'string' ? body.lastReadMessageId.trim().slice(0, 160) : null;
+    const state = await markChannelReadForUser(user.id, channelId, lastReadTimestamp, lastReadMessageId);
+    return res.json({ success: true, channelId, state });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'فشل تحديث حالة القراءة' });
   }
 });
 
@@ -2069,6 +2112,143 @@ apiRouter.get('/ai-assistant/audit-logs', requireMainOwnerSalimJwt, async (_req:
     return res.json({ success: true, auditLogs: state.auditLogs });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'فشل جلب سجل التدقيق' });
+  }
+});
+
+const voiceUploadsDir = path.resolve(uploadsDir, 'voice');
+try {
+  if (!fs.existsSync(voiceUploadsDir)) {
+    fs.mkdirSync(voiceUploadsDir, { recursive: true });
+  }
+} catch {}
+
+const MAX_VOICE_AUDIO_BYTES = 15 * 1024 * 1024; // 15 MB
+
+function detectAudioFormatFromMagicBytes(buf: Buffer): { ext: string; mime: string } | null {
+  if (buf.length < 12) return null;
+  // WAV: RIFF....WAVE
+  if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE') {
+    return { ext: '.wav', mime: 'audio/wav' };
+  }
+  // OGG / OPUS: OggS
+  if (buf.toString('ascii', 0, 4) === 'OggS') {
+    return { ext: '.ogg', mime: 'audio/ogg' };
+  }
+  // WebM / Matroska: 1A 45 DF A3
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    return { ext: '.webm', mime: 'audio/webm' };
+  }
+  // MP3 with ID3 tag
+  if (buf.toString('ascii', 0, 3) === 'ID3') {
+    return { ext: '.mp3', mime: 'audio/mpeg' };
+  }
+  // AMR: #!AMR
+  if (buf.toString('ascii', 0, 5) === '#!AMR') {
+    return { ext: '.amr', mime: 'audio/amr' };
+  }
+  // FLAC: fLaC
+  if (buf.toString('ascii', 0, 4) === 'fLaC') {
+    return { ext: '.flac', mime: 'audio/flac' };
+  }
+  // MP4 / M4A / 3GP: ....ftyp
+  if (buf.toString('ascii', 4, 8) === 'ftyp') {
+    const brand = buf.toString('ascii', 8, 12).toLowerCase();
+    if (brand.startsWith('3g')) return { ext: '.3gp', mime: 'audio/3gpp' };
+    return { ext: '.m4a', mime: 'audio/mp4' };
+  }
+  // AAC ADTS frame sync (FF F1 / FF F9)
+  if (buf[0] === 0xff && (buf[1] === 0xf1 || buf[1] === 0xf9)) {
+    return { ext: '.aac', mime: 'audio/aac' };
+  }
+  // Raw MP3 MPEG frame sync (FF FB / FF F3 / FF F2 / FF FA / FF E3)
+  if (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0 && (buf[1] & 0x06) !== 0x00) {
+    return { ext: '.mp3', mime: 'audio/mpeg' };
+  }
+  return null;
+}
+
+apiRouter.get('/ai-assistant/voice-targets', requireMainOwnerSalimJwt, async (_req: Request, res: Response) => {
+  try {
+    const targets = await getVoiceDispatchTargets();
+    return res.json({ success: true, ...targets });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'فشل جلب قائمة المرسلين والقنوات' });
+  }
+});
+
+apiRouter.post('/ai-assistant/send-voice', requireMainOwnerSalimJwt, async (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const senderId = Number(body.senderId);
+    const channelId = String(body.channelId || '').trim();
+    const rawAudio = String(body.audioData || '').trim();
+    const caption = body.caption ? String(body.caption).trim() : '';
+    const actionId = body.actionId ? String(body.actionId).trim() : null;
+    const rawDuration = Number(body.audioDuration);
+    const audioDuration = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.round(rawDuration) : undefined;
+
+    if (!Number.isFinite(senderId) || senderId <= 0) {
+      return res.status(400).json({ error: 'يرجى اختيار المستخدم أو المشرف المرسل.' });
+    }
+    if (!channelId) {
+      return res.status(400).json({ error: 'يرجى اختيار القناة المستهدفة.' });
+    }
+    if (!rawAudio) {
+      return res.status(400).json({ error: 'يرجى رفع المقطع الصوتي أولاً.' });
+    }
+
+    const base64Payload = rawAudio.includes(';base64,')
+      ? rawAudio.split(';base64,').slice(1).join(';base64,')
+      : rawAudio;
+    const audioBuf = Buffer.from(base64Payload, 'base64');
+    if (!audioBuf || audioBuf.length < 32) {
+      return res.status(400).json({ error: 'الملف الصوتي فارغ أو غير صالح.' });
+    }
+    if (audioBuf.length > MAX_VOICE_AUDIO_BYTES) {
+      return res.status(413).json({ error: 'حجم المقطع الصوتي يتجاوز الحد المسموح (15 ميجابايت).' });
+    }
+
+    const detected = detectAudioFormatFromMagicBytes(audioBuf);
+    if (!detected) {
+      return res.status(400).json({
+        error: 'صيغة الملف غير مدعومة كملف صوتي. الصيغ المدعومة: MP3, M4A, WAV, OGG, OPUS, WebM, AAC, AMR, 3GP.',
+      });
+    }
+
+    if (!fs.existsSync(voiceUploadsDir)) {
+      fs.mkdirSync(voiceUploadsDir, { recursive: true });
+    }
+    const savedName = `voice_${Date.now()}_${crypto.randomBytes(8).toString('hex')}${detected.ext}`;
+    const resolvedPath = path.resolve(voiceUploadsDir, savedName);
+    if (!resolvedPath.startsWith(voiceUploadsDir + path.sep)) {
+      return res.status(400).json({ error: 'مسار الحفظ غير صالح.' });
+    }
+    fs.writeFileSync(resolvedPath, audioBuf);
+
+    const audioUrl = `/uploads/voice/${savedName}`;
+    const result = await sendVoiceMessageViaAi({
+      actionId,
+      senderId,
+      channelId,
+      audioUrl,
+      audioDuration,
+      fileType: detected.mime,
+      fileSize: audioBuf.length,
+      caption,
+    });
+
+    return res.json({
+      success: true,
+      audioUrl,
+      audioDuration: result.message.audioDuration ?? null,
+      message: result.message,
+      channel: result.channel,
+      sender: result.sender,
+      action: result.action,
+      navigation: result.navigation,
+    });
+  } catch (err: any) {
+    return res.status(400).json({ error: err?.message || 'فشل رفع أو إرسال التسجيل الصوتي.' });
   }
 });
 

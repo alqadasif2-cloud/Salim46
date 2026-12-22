@@ -77,13 +77,13 @@ nav.salim-nav.salim-nav--tier-basic {
 nav.salim-nav::before {
   content: "";
   position: absolute;
-  top: 3px;
-  right: 3px;
-  bottom: 3px;
-  left: 3px;
+  top: 4px;
+  right: 4px;
+  bottom: 4px;
+  left: 4px;
   z-index: 0;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 232, 152, 0.28);
   pointer-events: none;
 }
 
@@ -227,7 +227,7 @@ nav.salim-nav::before {
   padding: 5px 2px 6px;
   border: 0;
   border-radius: 999px;
-  color: rgba(244, 240, 232, 0.88);
+  color: #ffffff;
   background: transparent;
   font: inherit;
   cursor: pointer;
@@ -239,6 +239,19 @@ nav.salim-nav::before {
   transition:
     color 240ms cubic-bezier(0.22, 1, 0.36, 1),
     transform 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Delicate vertical golden hairline dividers between nav items */
+.salim-nav__item:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 22%;
+  bottom: 22%;
+  width: 1px;
+  background: linear-gradient(180deg, transparent 0%, rgba(250, 214, 114, 0.28) 50%, transparent 100%);
+  pointer-events: none;
+  z-index: 0;
 }
 
 .salim-nav__item:active,
@@ -468,30 +481,30 @@ nav.salim-nav::before {
   animation: salimNavActiveGlow 3.6s ease-in-out infinite;
 }
 
-/* Pulsing circular/oval golden halo behind the selected icon */
+/* Pulsing circular/oval golden halo ring behind the selected icon */
 .salim-nav__halo {
   position: absolute;
   z-index: 1;
-  top: -10px;
-  right: -11px;
-  bottom: -10px;
-  left: -11px;
-  border: 1px solid rgba(255, 202, 55, 0.56);
+  top: -11px;
+  right: -13px;
+  bottom: -11px;
+  left: -13px;
+  border: 1.5px solid rgba(255, 224, 118, 0.82);
   border-radius: 50%;
   background: -webkit-radial-gradient(
     center,
     ellipse cover,
-    rgba(255, 194, 32, 0.22),
-    rgba(255, 179, 0, 0.04) 58%,
-    transparent 74%
+    rgba(255, 206, 58, 0.34),
+    rgba(255, 184, 24, 0.08) 58%,
+    transparent 76%
   );
   background: radial-gradient(
     ellipse,
-    rgba(255, 194, 32, 0.22),
-    rgba(255, 179, 0, 0.04) 58%,
-    transparent 74%
+    rgba(255, 206, 58, 0.34),
+    rgba(255, 184, 24, 0.08) 58%,
+    transparent 76%
   );
-  box-shadow: 0 0 10px rgba(255, 185, 21, 0.24), inset 0 0 8px rgba(255, 195, 36, 0.14);
+  box-shadow: 0 0 18px rgba(255, 202, 58, 0.44), inset 0 0 12px rgba(255, 214, 92, 0.24);
   pointer-events: none;
   will-change: transform, opacity;
   -webkit-animation: salimNavHalo 3.4s ease-in-out infinite;

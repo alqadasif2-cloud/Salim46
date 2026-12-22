@@ -79,6 +79,21 @@ interface ExistingAccountOption {
   avatarUrl?: string | null;
 }
 
+interface VoiceTargetUser {
+  id: number;
+  username: string;
+  displayName: string;
+  role: string;
+  avatarUrl?: string | null;
+}
+
+interface VoiceTargetChannel {
+  id: string;
+  name: string;
+  visibility?: string;
+  isOpenPublic?: boolean;
+}
+
 interface PendingAction {
   id: string;
   actionType: string;
@@ -87,6 +102,12 @@ interface PendingAction {
   payload?: {
     channelId?: string;
     channelName?: string;
+    senderId?: number;
+    senderName?: string;
+    senderRole?: string;
+    caption?: string;
+    availableUsers?: VoiceTargetUser[];
+    availableChannels?: VoiceTargetChannel[];
     count?: number;
     topic?: string;
     intervalSeconds?: number;
@@ -129,13 +150,26 @@ function isMainOwnerSalim(user: CurrentUser | null | undefined): boolean {
   return String(user.username || '').trim().toLowerCase() === 'salim';
 }
 
-const DEFAULT_AI_SERVER_BASE = 'https://ais-pre-4nurwkfrbkga5rjfha5jc2-507395837464.europe-west2.run.app';
+const DEFAULT_AI_SERVER_BASE = 'https://ais-pre-rpvmvaahv4u3nbrp2mr4yz-47499881303.europe-west2.run.app';
+
+const DEAD_SERVER_HOST_FRAGMENTS = [
+  'wrwn7qrad4ng4e3ejalosp',
+  'puwra2x2ecorh5lpokb4yk',
+  'ais-pre-ljvmb2ezkv67qiojp5xgpk',
+  '4nurwkfrbkga5rjfha5jc2',
+];
 
 function isAndroidLocalOrigin(): boolean {
   try {
+    if (typeof window === 'undefined') return false;
+    const host = String(window.location.hostname || '').toLowerCase();
+    const proto = String(window.location.protocol || '').toLowerCase();
     return (
-      typeof window !== 'undefined' &&
-      (window.location.hostname === 'appassets.androidplatform.net' || window.location.protocol === 'file:')
+      host === 'appassets.androidplatform.net' ||
+      proto === 'file:' ||
+      proto === 'capacitor:' ||
+      proto === 'ionic:' ||
+      proto === 'content:'
     );
   } catch {
     return false;
@@ -156,10 +190,8 @@ function sanitizeRemoteBase(raw: string | null | undefined): string {
       h === '0.0.0.0' ||
       h === 'appassets.androidplatform.net' ||
       h.startsWith('ais-dev-') ||
-      h.includes('wrwn7qrad4ng4e3ejalosp') ||
-      h.includes('puwra2x2ecorh5lpokb4yk') ||
-      h.includes('ais-pre-ljvmb2ezkv67qiojp5xgpk') ||
-      h.endsWith('.usercontent.goog')
+      h.endsWith('.usercontent.goog') ||
+      DEAD_SERVER_HOST_FRAGMENTS.some((frag) => h.includes(frag))
     ) {
       return '';
     }
@@ -169,31 +201,99 @@ function sanitizeRemoteBase(raw: string | null | undefined): string {
   }
 }
 
+function persistRemoteBase(raw: string | null | undefined): string {
+  const clean = sanitizeRemoteBase(raw);
+  if (!clean) return '';
+  try {
+    localStorage.setItem('sami_push_server_url', clean);
+  } catch {}
+  try {
+    const w = window as any;
+    w.__samiConfiguredServerBase = clean;
+    const bridge = w.SalimBridge || w.SamiBridge;
+    if (bridge && typeof bridge.setRemoteServerUrl === 'function') {
+      bridge.setRemoteServerUrl(clean);
+    }
+  } catch {}
+  return clean;
+}
+
 function getApiBase(): string {
   try {
     if (!isAndroidLocalOrigin()) {
       return '';
     }
     const w = window as any;
+    try {
+      const rawStored = localStorage.getItem('sami_push_server_url');
+      if (rawStored) {
+        const stored = sanitizeRemoteBase(rawStored);
+        if (stored) return stored;
+        localStorage.removeItem('sami_push_server_url');
+      }
+    } catch {}
+    const winBase = sanitizeRemoteBase(w.__samiConfiguredServerBase);
+    if (winBase) return winBase;
     if (typeof w.getSamiServerBaseUrl === 'function') {
       const b = String(w.getSamiServerBaseUrl() || '').trim();
       const clean = sanitizeRemoteBase(b);
       if (clean) return clean;
     }
-    const winBase = sanitizeRemoteBase(w.__samiConfiguredServerBase);
-    if (winBase) return winBase;
-    try {
-      const rawStored = localStorage.getItem('sami_push_server_url');
-      const stored = sanitizeRemoteBase(rawStored);
-      if (stored) return stored;
-      if (rawStored) localStorage.removeItem('sami_push_server_url');
-    } catch {}
-    if (w.SamiBridge && typeof w.SamiBridge.getRemoteServerUrl === 'function') {
-      const nativeBase = sanitizeRemoteBase(w.SamiBridge.getRemoteServerUrl());
+    const bridge = w.SalimBridge || w.SamiBridge;
+    if (bridge && typeof bridge.getRemoteServerUrl === 'function') {
+      const nativeBase = sanitizeRemoteBase(bridge.getRemoteServerUrl());
       if (nativeBase) return nativeBase;
     }
   } catch {}
   return isAndroidLocalOrigin() ? DEFAULT_AI_SERVER_BASE : '';
+}
+
+function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  if (typeof AbortController === 'undefined') {
+    return new Promise<Response>((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          const err: any = new Error('Request timed out');
+          err.name = 'AbortError';
+          reject(err);
+        }
+      }, timeoutMs);
+      fetch(url, init).then(
+        (res) => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            resolve(res);
+          }
+        },
+        (err) => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            reject(err);
+          }
+        }
+      );
+    });
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => {
+    try {
+      ctrl.abort();
+    } catch {}
+  }, timeoutMs);
+  return fetch(url, { ...init, signal: ctrl.signal }).then(
+    (res) => {
+      clearTimeout(timer);
+      return res;
+    },
+    (err) => {
+      clearTimeout(timer);
+      throw err;
+    }
+  );
 }
 
 function formatAiNetworkError(err: any, endpointUrl: string): string {
@@ -232,33 +332,34 @@ function formatAiNetworkError(err: any, endpointUrl: string): string {
   return 'حدث خطأ غير متوقع أثناء الاتصال بالمساعد الذكي.';
 }
 
-function readStoredJwt(): string {
+function readStoredSession(): CurrentUser | null {
   try {
     const raw = localStorage.getItem('sami_auth_user_session');
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (parsed?.token && typeof parsed.token === 'string') {
-        return parsed.token;
+      if (parsed && typeof parsed === 'object' && parsed.id) {
+        return parsed as CurrentUser;
       }
     }
   } catch {}
-  return '';
+  return null;
+}
+
+function readStoredJwt(): string {
+  const parsed = readStoredSession();
+  return parsed?.token && typeof parsed.token === 'string' ? parsed.token : '';
 }
 
 function buildSamiSessionHeader(user: CurrentUser | null | undefined): string {
   try {
-    let src: any = user;
-    if (!src || !src.id) {
-      const raw = localStorage.getItem('sami_auth_user_session');
-      if (raw) src = JSON.parse(raw);
-    }
+    const src: any = user && user.id ? user : readStoredSession();
     if (src && src.id) {
       return encodeURIComponent(
         JSON.stringify({
           id: Number(src.id),
-          username: String(src.username || ''),
-          displayName: String(src.displayName || src.username || ''),
-          role: String(src.role || 'user'),
+          username: String(src.username || '').trim(),
+          displayName: String(src.displayName || src.username || '').trim(),
+          role: String(src.role || 'user').toLowerCase(),
           isGuest: false,
           isRestrictedAdmin: Boolean(src.isRestrictedAdmin || Number(src.id) === 76 || Number(src.id) === 77),
         })
@@ -278,12 +379,35 @@ function formatTimeAr(ts: number): string {
 
 const QUICK_COMMANDS = [
   'أريد 10 شخصيات يتكلمون عن إدارة رأس المال في القناة العامة',
+  'أريد من مستخدم أو مشرف إرسال تسجيل صوتي في قناة أختارها',
   'أنشئ 3 حسابات مستخدمين بأسماء يمنية',
   'اعرض قائمة المستخدمين',
   'اعرض كل القنوات المتاحة',
   'توجّه إلى القناة العامة',
   'اقرأ آخر 10 رسائل في القناة العامة',
 ];
+
+const MAX_VOICE_BYTES_CLIENT = 15 * 1024 * 1024;
+
+function formatFileSizeAr(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 ك.ب';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} م.ب`;
+  return `${Math.max(1, Math.round(bytes / 1024))} ك.ب`;
+}
+
+function formatDurationClock(sec: number): string {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, '0')}`;
+}
+
+function roleLabelAr(role: string): string {
+  const r = String(role || '').toLowerCase();
+  if (r === 'moderator') return 'مشرف';
+  if (r === 'owner') return 'مالك';
+  return 'عضو';
+}
 
 function formatNavigationLabelAr(nav: NavDirective): string {
   if (nav.channelName) return nav.channelName;
@@ -302,7 +426,8 @@ function formatNavigationLabelAr(nav: NavDirective): string {
 }
 
 export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props) {
-  const allowed = isMainOwnerSalim(currentUser);
+  const effectiveUser = currentUser && currentUser.id ? currentUser : readStoredSession();
+  const allowed = isMainOwnerSalim(effectiveUser);
 
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
@@ -328,6 +453,22 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
   const [expandedExistingPicker, setExpandedExistingPicker] = useState<Record<string, boolean>>({});
   const [selectedExistingIds, setSelectedExistingIds] = useState<Record<string, number[]>>({});
   const [existingSearchQuery, setExistingSearchQuery] = useState<Record<string, string>>({});
+
+  // Voice recording upload & dispatch state
+  const [showDirectVoiceCard, setShowDirectVoiceCard] = useState(false);
+  const [voiceUsers, setVoiceUsers] = useState<VoiceTargetUser[]>([]);
+  const [voiceChannels, setVoiceChannels] = useState<VoiceTargetChannel[]>([]);
+  const [voiceTargetsLoaded, setVoiceTargetsLoaded] = useState(false);
+  const [voiceTargetsLoading, setVoiceTargetsLoading] = useState(false);
+  const [voiceSenderByKey, setVoiceSenderByKey] = useState<Record<string, number>>({});
+  const [voiceChannelByKey, setVoiceChannelByKey] = useState<Record<string, string>>({});
+  const [voiceSearchByKey, setVoiceSearchByKey] = useState<Record<string, string>>({});
+  const [voiceCaptionByKey, setVoiceCaptionByKey] = useState<Record<string, string>>({});
+  const [voiceFileByKey, setVoiceFileByKey] = useState<Record<string, File | null>>({});
+  const [voicePreviewByKey, setVoicePreviewByKey] = useState<Record<string, string>>({});
+  const [voiceDurationByKey, setVoiceDurationByKey] = useState<Record<string, number>>({});
+  const [voiceSendingKey, setVoiceSendingKey] = useState<string | null>(null);
+  const voicePreviewUrlsRef = useRef<Record<string, string>>({});
 
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -372,10 +513,29 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
   }, [onToast]);
 
   const [checkingConn, setCheckingConn] = useState(false);
+  const [showServerEditor, setShowServerEditor] = useState(false);
+  const [serverUrlDraft, setServerUrlDraft] = useState<string>(() => (isAndroidLocalOrigin() ? getApiBase() : ''));
+  const isLocalApp = isAndroidLocalOrigin();
 
-  const callAiApi = useCallback(async (path: string, options: RequestInit = {}, timeoutMs = 20000) => {
-    const token = currentUser?.token || readStoredJwt();
-    const sessionHeader = buildSamiSessionHeader(currentUser);
+  const tryDiscoverLiveServer = useCallback(async (previousBase: string): Promise<string> => {
+    if (!isAndroidLocalOrigin()) return '';
+    try {
+      const w = window as any;
+      if (typeof w.discoverSamiCloudStateFromFirestore === 'function') {
+        await w.discoverSamiCloudStateFromFirestore();
+      }
+    } catch {}
+    const updated = getApiBase();
+    if (updated && updated !== previousBase) {
+      return updated;
+    }
+    return '';
+  }, []);
+
+  const callAiApi = useCallback(async (path: string, options: RequestInit = {}, timeoutMs = 25000) => {
+    const activeUser = currentUser && currentUser.id ? currentUser : readStoredSession();
+    const token = activeUser?.token || readStoredJwt();
+    const sessionHeader = buildSamiSessionHeader(activeUser);
     const headers: Record<string, string> = {
       Accept: 'application/json',
       'Content-Type': 'application/json',
@@ -389,35 +549,41 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
     }
 
     const method = String(options.method || 'GET').toUpperCase();
-    const maxAttempts = method === 'GET' ? 2 : 1;
+    const maxAttempts = method === 'GET' ? 2 : 2;
+    const reqCredentials: RequestCredentials = isAndroidLocalOrigin() ? 'omit' : 'same-origin';
 
     let lastErr: any = null;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       const base = getApiBase();
       const targetUrl = `${base}/api/ai-assistant${path}`;
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
 
       try {
-        let res = await fetch(targetUrl, {
-          ...options,
-          headers,
-          cache: 'no-store',
-          signal: ctrl.signal,
-        });
+        let res = await fetchWithTimeout(
+          targetUrl,
+          {
+            ...options,
+            headers,
+            credentials: reqCredentials,
+            cache: 'no-store',
+          },
+          timeoutMs
+        );
 
         // If an old/stale Bearer JWT failed 401, retry cleanly using x-sami-session
         if (res.status === 401 && headers['Authorization'] && headers['x-sami-session']) {
           const fallbackHeaders = { ...headers };
           delete fallbackHeaders['Authorization'];
-          res = await fetch(targetUrl, {
-            ...options,
-            headers: fallbackHeaders,
-            cache: 'no-store',
-            signal: ctrl.signal,
-          });
+          res = await fetchWithTimeout(
+            targetUrl,
+            {
+              ...options,
+              headers: fallbackHeaders,
+              credentials: reqCredentials,
+              cache: 'no-store',
+            },
+            timeoutMs
+          );
         }
-        clearTimeout(timer);
 
         const contentType = String(res.headers.get('content-type') || '').toLowerCase();
         const rawText = await res.text();
@@ -427,6 +593,10 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
             data = JSON.parse(rawText);
           } catch {
             if (rawText.trim().startsWith('<') || contentType.includes('text/html')) {
+              if (attempt < maxAttempts && isAndroidLocalOrigin() && res.status === 404) {
+                const discovered = await tryDiscoverLiveServer(base);
+                if (discovered) continue;
+              }
               const hostName = (() => {
                 try {
                   return new URL(targetUrl, window.location.origin).host;
@@ -436,7 +606,7 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
               })();
               if (res.status === 404) {
                 throw new Error(
-                  `عنوان خادم المساعد الذكي (${hostName}) أعاد خطأ 404 (الخدمة غير منشورة أو رابط الإنتاج غير مفعّل بعد). يجب مشاركة/نشر الخادم أولاً ثم إعادة المحاولة.`
+                  `عنوان خادم المساعد الذكي (${hostName}) أعاد خطأ 404 (الخدمة غير منشورة أو رابط الإنتاج غير مفعّل بعد). يجب مشاركة/نشر الخادم أولاً أو تحديث رابط الخادم.`
                 );
               }
               if (res.status === 401 || res.status === 403) {
@@ -451,18 +621,43 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
           }
         }
 
-        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxAttempts) {
+        if (
+          res.status === 404 &&
+          !rawText &&
+          attempt < maxAttempts &&
+          isAndroidLocalOrigin()
+        ) {
+          const discovered = await tryDiscoverLiveServer(base);
+          if (discovered) continue;
+        }
+
+        if (
+          (res.status === 502 || res.status === 503 || res.status === 504) &&
+          attempt < maxAttempts &&
+          method === 'GET'
+        ) {
           await new Promise((r) => setTimeout(r, 700));
           continue;
         }
 
         if (!res.ok) {
+          if (res.status === 404 && !data?.error && isAndroidLocalOrigin()) {
+            const hostName = (() => {
+              try {
+                return new URL(targetUrl, window.location.origin).host;
+              } catch {
+                return 'الخادم البعيد';
+              }
+            })();
+            throw new Error(
+              `عنوان خادم المساعد الذكي (${hostName}) أعاد خطأ 404 (الخدمة غير منشورة أو الرابط قديم). يجب نشر الخادم أو تحديث رابط الخادم.`
+            );
+          }
           throw new Error(data?.error || `تعذر إكمال الطلب من الخادم (رمز ${res.status}).`);
         }
 
         return data;
       } catch (err: any) {
-        clearTimeout(timer);
         lastErr = err;
 
         const isNetworkFailure =
@@ -471,14 +666,14 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
           String(err?.message || '').toLowerCase().includes('fetch');
 
         if (isNetworkFailure && attempt < maxAttempts) {
-          try {
-            const w = window as any;
-            if (typeof w.discoverSamiCloudStateFromFirestore === 'function') {
-              await w.discoverSamiCloudStateFromFirestore();
-            }
-          } catch {}
-          await new Promise((r) => setTimeout(r, 600));
-          continue;
+          if (isAndroidLocalOrigin()) {
+            const discovered = await tryDiscoverLiveServer(base);
+            if (discovered) continue;
+          }
+          if (method === 'GET') {
+            await new Promise((r) => setTimeout(r, 600));
+            continue;
+          }
         }
 
         throw new Error(formatAiNetworkError(err, targetUrl));
@@ -486,7 +681,7 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
     }
 
     throw new Error(formatAiNetworkError(lastErr, `${getApiBase()}/api/ai-assistant${path}`));
-  }, [currentUser]);
+  }, [currentUser, tryDiscoverLiveServer]);
 
   const loadState = useCallback(async (silent = false) => {
     if (!allowed) {
@@ -498,7 +693,7 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
       setErrorMsg(null);
     }
     try {
-      const data = await callAiApi('/state', { method: 'GET' }, 15000);
+      const data = await callAiApi('/state', { method: 'GET' }, 18000);
       setThread(data.thread || {});
       setMessages(Array.isArray(data.messages) ? data.messages : []);
       setDrafts(Array.isArray(data.drafts) ? data.drafts : []);
@@ -513,12 +708,19 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
 
   const handleCheckConnection = useCallback(async () => {
     setCheckingConn(true);
-    const targetUrl = `${getApiBase()}/api/health`;
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 10000);
+    let activeBase = getApiBase();
+    let targetUrl = `${activeBase}/api/health`;
+    const reqCredentials: RequestCredentials = isAndroidLocalOrigin() ? 'omit' : 'same-origin';
     try {
-      const res = await fetch(targetUrl, { method: 'GET', cache: 'no-store', signal: ctrl.signal });
-      clearTimeout(timer);
+      let res = await fetchWithTimeout(targetUrl, { method: 'GET', credentials: reqCredentials, cache: 'no-store' }, 12000);
+      if (!res.ok && res.status === 404 && isAndroidLocalOrigin()) {
+        const discovered = await tryDiscoverLiveServer(activeBase);
+        if (discovered) {
+          activeBase = discovered;
+          targetUrl = `${activeBase}/api/health`;
+          res = await fetchWithTimeout(targetUrl, { method: 'GET', credentials: reqCredentials, cache: 'no-store' }, 12000);
+        }
+      }
       const ctype = String(res.headers.get('content-type') || '').toLowerCase();
       const rawText = await res.text().catch(() => '');
       let data: any = {};
@@ -527,20 +729,30 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
       } catch {}
       if (res.ok && data?.ok) {
         setErrorMsg(null);
+        setShowServerEditor(false);
         onToast?.('الاتصال بالخادم سليم ونشط — جارٍ تحديث المساعد الذكي...');
         await loadState(false);
-      } else if (res.status === 404 && (ctype.includes('text/html') || rawText.trim().startsWith('<'))) {
-        setErrorMsg(`عنوان الخادم البعيد غير منشور بعد (404 HTML على ${targetUrl}). يرجى نشر/مشاركة الخادم السحابي في Google AI Studio.`);
+      } else if (res.status === 404 && (ctype.includes('text/html') || rawText.trim().startsWith('<') || !rawText)) {
+        setErrorMsg(`عنوان الخادم البعيد غير منشور بعد (404 على ${targetUrl}). يرجى نشر/مشاركة التطبيق أو إدخال رابط الخادم الفعّال.`);
       } else {
         setErrorMsg(`الخادم استجاب برمز (${res.status}) أثناء فحص الاتصال (${targetUrl}).`);
       }
     } catch (err: any) {
-      clearTimeout(timer);
       setErrorMsg(formatAiNetworkError(err, targetUrl));
     } finally {
       setCheckingConn(false);
     }
-  }, [loadState, onToast]);
+  }, [loadState, onToast, tryDiscoverLiveServer]);
+
+  const handleSaveServerUrl = useCallback(async () => {
+    const clean = persistRemoteBase(serverUrlDraft);
+    if (!clean) {
+      setErrorMsg('يرجى إدخال رابط HTTPS صالح للخادم المنشور (مثال: https://your-app.run.app) — لا يُسمح بروابط المعاينة أو localhost.');
+      return;
+    }
+    setServerUrlDraft(clean);
+    await handleCheckConnection();
+  }, [handleCheckConnection, serverUrlDraft]);
 
   useEffect(() => {
     loadState(false);
@@ -739,6 +951,397 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
     }
   };
 
+  useEffect(() => {
+    return () => {
+      const map = voicePreviewUrlsRef.current || {};
+      for (const k of Object.keys(map)) {
+        try {
+          if (map[k]) URL.revokeObjectURL(map[k]);
+        } catch {}
+      }
+      voicePreviewUrlsRef.current = {};
+    };
+  }, []);
+
+  const loadVoiceTargets = useCallback(async (force = false) => {
+    if (!allowed || (voiceTargetsLoaded && !force)) return;
+    setVoiceTargetsLoading(true);
+    try {
+      const res = await callAiApi('/voice-targets', { method: 'GET' }, 15000);
+      if (Array.isArray(res?.users)) setVoiceUsers(res.users);
+      if (Array.isArray(res?.channels)) setVoiceChannels(res.channels);
+      setVoiceTargetsLoaded(true);
+    } catch {} finally {
+      setVoiceTargetsLoading(false);
+    }
+  }, [allowed, callAiApi, voiceTargetsLoaded]);
+
+  const handleOpenDirectVoice = async () => {
+    setShowAuditModal(false);
+    const next = !showDirectVoiceCard;
+    setShowDirectVoiceCard(next);
+    if (next) {
+      await loadVoiceTargets(true);
+    }
+  };
+
+  const clearVoiceFile = (key: string) => {
+    const prevUrl = voicePreviewUrlsRef.current[key];
+    if (prevUrl) {
+      try {
+        URL.revokeObjectURL(prevUrl);
+      } catch {}
+      delete voicePreviewUrlsRef.current[key];
+    }
+    setVoiceFileByKey((prev) => ({ ...prev, [key]: null }));
+    setVoicePreviewByKey((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setVoiceDurationByKey((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const handlePickVoiceFile = (key: string, file: File | null) => {
+    if (!file) return;
+    if (file.size > MAX_VOICE_BYTES_CLIENT) {
+      setErrorMsg('حجم الملف الصوتي يتجاوز الحد المسموح (15 ميجابايت).');
+      return;
+    }
+    const lowerName = String(file.name || '').toLowerCase();
+    const isAudioMime = String(file.type || '').toLowerCase().startsWith('audio/');
+    const hasAudioExt = /\.(mp3|m4a|wav|ogg|opus|webm|aac|amr|3gp|flac|mp4)$/.test(lowerName);
+    if (!isAudioMime && !hasAudioExt) {
+      setErrorMsg('يرجى اختيار ملف صوتي صالح (MP3, M4A, WAV, OGG, OPUS, WebM, AAC, AMR, 3GP).');
+      return;
+    }
+    setErrorMsg(null);
+    clearVoiceFile(key);
+    try {
+      const objUrl = URL.createObjectURL(file);
+      voicePreviewUrlsRef.current[key] = objUrl;
+      setVoicePreviewByKey((prev) => ({ ...prev, [key]: objUrl }));
+    } catch {}
+    setVoiceFileByKey((prev) => ({ ...prev, [key]: file }));
+  };
+
+  const readFileAsDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('تعذر قراءة الملف الصوتي من الجهاز.'));
+      reader.readAsDataURL(file);
+    });
+
+  const handleSendVoiceCard = async (opts: {
+    key: string;
+    actionId?: string | null;
+    defaultSenderId?: number | null;
+    defaultChannelId?: string | null;
+    defaultCaption?: string;
+    availableUsers: VoiceTargetUser[];
+    availableChannels: VoiceTargetChannel[];
+  }) => {
+    const file = voiceFileByKey[opts.key];
+    if (!file) {
+      setErrorMsg('يرجى رفع المقطع الصوتي أولاً قبل الإرسال.');
+      return;
+    }
+    const senderId = Number(voiceSenderByKey[opts.key] ?? opts.defaultSenderId ?? opts.availableUsers[0]?.id ?? 0);
+    const channelId = String(voiceChannelByKey[opts.key] ?? opts.defaultChannelId ?? opts.availableChannels[0]?.id ?? '').trim();
+    if (!senderId) {
+      setErrorMsg('يرجى اختيار المستخدم أو المشرف المرسل.');
+      return;
+    }
+    if (!channelId) {
+      setErrorMsg('يرجى اختيار القناة المستهدفة.');
+      return;
+    }
+    const caption = String(voiceCaptionByKey[opts.key] ?? opts.defaultCaption ?? '').trim();
+    const duration = voiceDurationByKey[opts.key];
+
+    setVoiceSendingKey(opts.key);
+    setErrorMsg(null);
+    try {
+      const audioData = await readFileAsDataUrl(file);
+      const res = await callAiApi(
+        '/send-voice',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            ...(opts.actionId ? { actionId: opts.actionId } : {}),
+            senderId,
+            channelId,
+            audioData,
+            fileName: file.name,
+            mimeType: file.type || 'audio/mpeg',
+            ...(duration && duration > 0 ? { audioDuration: Math.round(duration) } : {}),
+            ...(caption ? { caption } : {}),
+          }),
+        },
+        60000
+      );
+      clearVoiceFile(opts.key);
+      setVoiceCaptionByKey((prev) => {
+        const next = { ...prev };
+        delete next[opts.key];
+        return next;
+      });
+      if (!opts.actionId) {
+        setShowDirectVoiceCard(false);
+      }
+      const chName = res?.channel?.name || 'القناة';
+      const sName = res?.sender?.displayName || 'المرسل';
+      onToast?.(`تم إرسال التسجيل الصوتي باسم «${sName}» في «${chName}».`);
+      await loadState(true);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'تعذر رفع أو إرسال التسجيل الصوتي.');
+    } finally {
+      setVoiceSendingKey(null);
+    }
+  };
+
+  const renderVoiceDispatchCard = (opts: {
+    key: string;
+    actionId?: string | null;
+    titleAr: string;
+    summaryAr?: string;
+    defaultSenderId?: number | null;
+    defaultChannelId?: string | null;
+    defaultCaption?: string;
+    availableUsers: VoiceTargetUser[];
+    availableChannels: VoiceTargetChannel[];
+    onCancel: () => void;
+  }) => {
+    const usersList = voiceUsers.length > 0 ? voiceUsers : opts.availableUsers;
+    const channelsList = voiceChannels.length > 0 ? voiceChannels : opts.availableChannels;
+    const selectedSenderId = Number(
+      voiceSenderByKey[opts.key] ?? opts.defaultSenderId ?? usersList[0]?.id ?? 0
+    );
+    const selectedChannelId = String(
+      voiceChannelByKey[opts.key] ?? opts.defaultChannelId ?? channelsList[0]?.id ?? ''
+    );
+    const searchQ = String(voiceSearchByKey[opts.key] || '').trim().toLowerCase();
+    const filteredUsers = searchQ
+      ? usersList.filter(
+          (u) =>
+            u.displayName.toLowerCase().includes(searchQ) ||
+            u.username.toLowerCase().includes(searchQ) ||
+            roleLabelAr(u.role).includes(searchQ) ||
+            String(u.id).includes(searchQ)
+        )
+      : usersList;
+    const selectedUserObj = usersList.find((u) => Number(u.id) === selectedSenderId) || null;
+    const selectedChObj = channelsList.find((c) => c.id === selectedChannelId) || null;
+    const pickedFile = voiceFileByKey[opts.key] || null;
+    const previewUrl = voicePreviewByKey[opts.key] || '';
+    const detectedDur = voiceDurationByKey[opts.key] || 0;
+    const captionVal = voiceCaptionByKey[opts.key] ?? opts.defaultCaption ?? '';
+    const isSendingThis = voiceSendingKey === opts.key;
+
+    return (
+      <div
+        key={opts.key}
+        className="rounded-2xl bg-gradient-to-br from-[#171206] via-[#0e1526] to-[#081321] border-2 border-amber-400/70 p-4 shadow-xl flex flex-col gap-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-300 flex items-center justify-center text-base">
+              🎤
+            </span>
+            <div>
+              <div className="text-xs sm:text-sm font-black text-amber-300">{opts.titleAr}</div>
+              {opts.summaryAr && (
+                <div className="text-[11px] text-slate-300 mt-0.5 leading-relaxed">{opts.summaryAr}</div>
+              )}
+            </div>
+          </div>
+          <span className="text-[10px] px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 font-bold">
+            تسجيل صوتي طبيعي
+          </span>
+        </div>
+
+        {/* Sender & Channel Pickers */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="flex flex-col gap-1">
+            <label className="text-[11px] font-bold text-amber-200">
+              المرسل (مستخدم أو مشرف):
+            </label>
+            {usersList.length > 6 && (
+              <input
+                type="text"
+                value={voiceSearchByKey[opts.key] || ''}
+                onChange={(e) =>
+                  setVoiceSearchByKey((prev) => ({ ...prev, [opts.key]: e.target.value }))
+                }
+                placeholder="ابحث بالاسم أو @username..."
+                className="w-full px-2.5 py-1 rounded-lg bg-slate-950/80 border border-slate-700 text-white text-base sm:text-xs outline-none focus:border-amber-400"
+              />
+            )}
+            <select
+              value={selectedSenderId || ''}
+              onChange={(e) =>
+                setVoiceSenderByKey((prev) => ({ ...prev, [opts.key]: Number(e.target.value) }))
+              }
+              className="w-full px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-base sm:text-xs font-bold outline-none focus:border-amber-400"
+            >
+              {usersList.length === 0 ? (
+                <option value="">{voiceTargetsLoading ? 'جاري تحميل الحسابات...' : 'لا توجد حسابات'}</option>
+              ) : (
+                (filteredUsers.length > 0 ? filteredUsers : usersList).map((u) => (
+                  <option key={u.id} value={u.id}>
+                    [{roleLabelAr(u.role)}] {u.displayName} (@{u.username})
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label className="text-[11px] font-bold text-amber-200">القناة المستهدفة:</label>
+            <select
+              value={selectedChannelId}
+              onChange={(e) =>
+                setVoiceChannelByKey((prev) => ({ ...prev, [opts.key]: e.target.value }))
+              }
+              className="w-full px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-base sm:text-xs font-bold outline-none focus:border-amber-400"
+            >
+              {channelsList.length === 0 ? (
+                <option value="">{voiceTargetsLoading ? 'جاري تحميل القنوات...' : 'لا توجد قنوات'}</option>
+              ) : (
+                channelsList.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.name}
+                  </option>
+                ))
+              )}
+            </select>
+            <button
+              type="button"
+              onClick={() => void loadVoiceTargets(true)}
+              className="self-start text-[10px] text-sky-300 hover:text-sky-200 font-bold cursor-pointer mt-0.5"
+            >
+              {voiceTargetsLoading ? 'جاري تحديث القوائم...' : 'تحديث قائمة المستخدمين والقنوات'}
+            </button>
+          </div>
+        </div>
+
+        {/* Audio File Picker & Live Preview */}
+        <div className="rounded-xl bg-[#070b15] border border-amber-500/30 p-3 flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 text-xs font-black cursor-pointer transition-colors">
+              <span>{pickedFile ? 'تغيير المقطع الصوتي' : 'رفع مقطع صوتي من الجهاز'}</span>
+              <input
+                type="file"
+                accept="audio/*,.mp3,.m4a,.wav,.ogg,.opus,.webm,.aac,.amr,.3gp,.flac"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files && e.target.files[0] ? e.target.files[0] : null;
+                  handlePickVoiceFile(opts.key, f);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+            <span className="text-[10.5px] text-slate-400">
+              MP3, M4A, WAV, OGG, OPUS, WebM, AAC • حتى 15 م.ب
+            </span>
+          </div>
+
+          {pickedFile && (
+            <div className="rounded-xl bg-[#0c1425] border border-slate-800 p-2.5 flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="font-bold text-white truncate max-w-[70%]" dir="ltr">
+                  {pickedFile.name}
+                </span>
+                <div className="flex items-center gap-2 text-slate-300 shrink-0">
+                  <span>{formatFileSizeAr(pickedFile.size)}</span>
+                  {detectedDur > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono font-bold">
+                      {formatDurationClock(detectedDur)}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => clearVoiceFile(opts.key)}
+                    className="text-red-400 hover:text-red-300 font-bold cursor-pointer"
+                  >
+                    إزالة
+                  </button>
+                </div>
+              </div>
+              {previewUrl && (
+                <audio
+                  controls
+                  preload="metadata"
+                  src={previewUrl}
+                  onLoadedMetadata={(e) => {
+                    const el = e.currentTarget;
+                    if (el && Number.isFinite(el.duration) && el.duration > 0) {
+                      setVoiceDurationByKey((prev) => ({
+                        ...prev,
+                        [opts.key]: Math.max(1, Math.round(el.duration)),
+                      }));
+                    }
+                  }}
+                  className="w-full h-9"
+                />
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Optional Caption (empty by default so it sends purely as a natural voice note) */}
+        <input
+          type="text"
+          value={captionVal}
+          onChange={(e) =>
+            setVoiceCaptionByKey((prev) => ({ ...prev, [opts.key]: e.target.value }))
+          }
+          placeholder="نص مرفق اختياري (اتركه فارغاً ليُرسل كتسجيل صوتي صافٍ)"
+          className="w-full px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-base sm:text-xs outline-none focus:border-amber-400 placeholder:text-slate-500"
+        />
+
+        {/* Action Buttons */}
+        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/80">
+          <button
+            type="button"
+            disabled={isSendingThis || !pickedFile || !selectedSenderId || !selectedChannelId}
+            onClick={() =>
+              void handleSendVoiceCard({
+                key: opts.key,
+                actionId: opts.actionId,
+                defaultSenderId: selectedSenderId,
+                defaultChannelId: selectedChannelId,
+                defaultCaption: captionVal,
+                availableUsers: usersList,
+                availableChannels: channelsList,
+              })
+            }
+            className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-slate-950 font-black text-xs cursor-pointer disabled:opacity-40 shadow-md"
+          >
+            {isSendingThis
+              ? 'جاري رفع وإرسال التسجيل...'
+              : selectedUserObj && selectedChObj
+                ? `إرسال التسجيل الصوتي كـ «${selectedUserObj.displayName}» في «${selectedChObj.name}»`
+                : 'إرسال التسجيل الصوتي الآن'}
+          </button>
+          <button
+            type="button"
+            disabled={isSendingThis}
+            onClick={opts.onCancel}
+            className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs cursor-pointer disabled:opacity-50"
+          >
+            إلغاء
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   if (!allowed) {
     return (
       <div dir="rtl" className="max-w-xl mx-auto my-10 p-6 rounded-2xl bg-[#0d1424] border border-red-500/30 text-center">
@@ -752,7 +1355,7 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
   const openActions = pendingActions.filter((a) => a.status === 'pending');
 
   return (
-    <div dir="rtl" className="max-w-4xl mx-auto w-full px-3 sm:px-5 pt-4 pb-6 flex flex-col gap-3">
+    <div dir="rtl" className="max-w-4xl mx-auto w-full px-3 sm:px-5 pt-4 pb-28 sm:pb-8 flex flex-col gap-3">
       {/* Header Bar */}
       <div className="rounded-2xl bg-gradient-to-br from-[#0e1628] via-[#0b1220] to-[#171206] border border-amber-500/30 p-4 shadow-xl">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -773,7 +1376,18 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleOpenDirectVoice()}
+              className={`px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                showDirectVoiceCard
+                  ? 'bg-amber-500 text-slate-950 border-amber-400'
+                  : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border-amber-400/40'
+              }`}
+            >
+              🎤 إرسال صوتي
+            </button>
             <button
               type="button"
               onClick={() => setShowAuditModal((v) => !v)}
@@ -832,26 +1446,60 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
       </div>
 
       {errorMsg && (
-        <div className="rounded-xl bg-red-950/50 border border-red-500/40 px-3.5 py-2.5 text-xs text-red-200 font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <span className="leading-relaxed">{errorMsg}</span>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={checkingConn}
-              onClick={() => void handleCheckConnection()}
-              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 text-[11px] font-bold cursor-pointer disabled:opacity-50"
-            >
-              {checkingConn ? 'جارٍ الفحص...' : 'فحص الاتصال'}
-            </button>
-            <button
-              type="button"
-              onClick={() => void loadState(false)}
-              className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-black cursor-pointer"
-            >
-              إعادة المحاولة
-            </button>
-            <button type="button" onClick={() => setErrorMsg(null)} className="text-red-300 font-black cursor-pointer px-1">✕</button>
+        <div className="rounded-xl bg-red-950/50 border border-red-500/40 px-3.5 py-2.5 text-xs text-red-200 font-semibold flex flex-col gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <span className="leading-relaxed">{errorMsg}</span>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {isLocalApp && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setServerUrlDraft((prev) => prev || getApiBase());
+                    setShowServerEditor((v) => !v);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-sky-300 border border-sky-500/30 text-[11px] font-bold cursor-pointer"
+                >
+                  تغيير رابط الخادم
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={checkingConn}
+                onClick={() => void handleCheckConnection()}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+              >
+                {checkingConn ? 'جارٍ الفحص...' : 'فحص الاتصال'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void loadState(false)}
+                className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-black cursor-pointer"
+              >
+                إعادة المحاولة
+              </button>
+              <button type="button" onClick={() => setErrorMsg(null)} className="text-red-300 font-black cursor-pointer px-1">✕</button>
+            </div>
           </div>
+          {isLocalApp && showServerEditor && (
+            <div className="pt-2 border-t border-red-500/25 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <input
+                type="url"
+                dir="ltr"
+                value={serverUrlDraft}
+                onChange={(e) => setServerUrlDraft(e.target.value)}
+                placeholder="https://your-published-app.run.app"
+                className="flex-1 px-3 py-1.5 rounded-lg bg-slate-950/90 border border-slate-700 text-white text-base sm:text-xs font-mono outline-none focus:border-amber-400"
+              />
+              <button
+                type="button"
+                disabled={checkingConn}
+                onClick={() => void handleSaveServerUrl()}
+                className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-black cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                حفظ وفحص
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -889,8 +1537,41 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
         </div>
       ) : (
         <>
+          {/* Direct Voice Recording Upload Card (opened from header button) */}
+          {showDirectVoiceCard &&
+            renderVoiceDispatchCard({
+              key: 'direct_voice_panel',
+              actionId: null,
+              titleAr: 'إرسال تسجيل صوتي باسم مستخدم أو مشرف',
+              summaryAr: 'اختر الحساب والغرفة ثم ارفع المقطع الصوتي ليُرسل داخل القناة كرسالة صوتية طبيعية تماماً.',
+              defaultChannelId: thread.activeChannelId || null,
+              availableUsers: voiceUsers,
+              availableChannels: voiceChannels,
+              onCancel: () => {
+                clearVoiceFile('direct_voice_panel');
+                setShowDirectVoiceCard(false);
+              },
+            })}
+
           {/* Pending Account-Choice & Sensitive Action Confirmation Cards */}
           {openActions.map((act) => {
+            if (act.actionType === 'send_voice_message') {
+              return renderVoiceDispatchCard({
+                key: act.id,
+                actionId: act.id,
+                titleAr: act.titleAr,
+                summaryAr: act.summaryAr,
+                defaultSenderId: act.payload?.senderId || null,
+                defaultChannelId: act.payload?.channelId || thread.activeChannelId || null,
+                defaultCaption: act.payload?.caption || '',
+                availableUsers: Array.isArray(act.payload?.availableUsers) ? act.payload!.availableUsers : voiceUsers,
+                availableChannels: Array.isArray(act.payload?.availableChannels) ? act.payload!.availableChannels : voiceChannels,
+                onCancel: () => {
+                  clearVoiceFile(act.id);
+                  void handleCancelAction(act.id);
+                },
+              });
+            }
             if (act.actionType === 'choose_interaction_accounts') {
               const reqCount = Number(act.payload?.count || 3);
               const existingList = Array.isArray(act.payload?.existingAccounts)
@@ -1324,7 +2005,10 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
           })}
 
           {/* Chat Conversation Area */}
-          <div className="rounded-2xl bg-[#090e1a] border border-slate-800/90 p-3 sm:p-4 flex flex-col gap-3 min-h-[340px] max-h-[54vh] overflow-y-auto">
+          <div
+            className="rounded-2xl bg-[#090e1a] border border-slate-800/90 p-3 sm:p-4 flex flex-col gap-3 min-h-[280px] sm:min-h-[340px] max-h-[52vh] sm:max-h-[54vh] overflow-y-auto overscroll-contain"
+            style={{ WebkitOverflowScrolling: 'touch' }}
+          >
             {loading ? (
               <div className="py-12 text-center text-xs text-slate-400">جاري تحميل المحادثة الخاصة بالمالك...</div>
             ) : messages.length === 0 ? (
@@ -1540,7 +2224,7 @@ export function SamiAiAssistantPanel({ currentUser, onNavigate, onToast }: Props
                 }
               }}
               placeholder="اكتب أمرك بالعربية هنا... مثال: توجّه إلى القناة العامة وأنشئ 10 تفاعلات حول..."
-              className="flex-1 bg-transparent text-white text-xs sm:text-sm px-2.5 py-1.5 outline-none resize-none placeholder:text-slate-500"
+              className="flex-1 bg-transparent text-white text-base sm:text-sm px-2.5 py-1.5 outline-none resize-none placeholder:text-slate-500"
             />
             <button
               type="submit"

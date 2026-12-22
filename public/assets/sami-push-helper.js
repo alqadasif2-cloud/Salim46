@@ -30,16 +30,16 @@
     try {
       if (typeof window.getSamiServerBaseUrl === 'function') {
         var b = String(window.getSamiServerBaseUrl() || '').trim();
-        if (b && !b.includes('wrwn7qrad4ng4e3ejalosp') && !b.includes('ais-pre-ljvmb2ezkv67qiojp5xgpk')) {
+        if (b && !b.includes('wrwn7qrad4ng4e3ejalosp') && !b.includes('ais-pre-ljvmb2ezkv67qiojp5xgpk') && !b.includes('4nurwkfrbkga5rjfha5jc2')) {
           return b.replace(/\/+$/, '');
         }
       }
       var s = localStorage.getItem('sami_push_server_url');
-      if (s && s.startsWith('https://') && !s.includes('wrwn7qrad4ng4e3ejalosp') && !s.includes('ais-pre-ljvmb2ezkv67qiojp5xgpk')) {
+      if (s && s.startsWith('https://') && !s.includes('wrwn7qrad4ng4e3ejalosp') && !s.includes('ais-pre-ljvmb2ezkv67qiojp5xgpk') && !s.includes('4nurwkfrbkga5rjfha5jc2')) {
         return s.replace(/\/+$/, '');
       }
     } catch (_) {}
-    return 'https://ais-pre-4nurwkfrbkga5rjfha5jc2-507395837464.europe-west2.run.app';
+    return 'https://ais-pre-rpvmvaahv4u3nbrp2mr4yz-47499881303.europe-west2.run.app';
   }
 
   function getSession() {

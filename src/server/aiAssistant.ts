@@ -195,7 +195,8 @@ export interface AiAssistantPendingAction {
     | 'manage_channel_members'
     | 'manage_user'
     | 'pin_channel_message'
-    | 'choose_interaction_accounts';
+    | 'choose_interaction_accounts'
+    | 'send_voice_message';
   titleAr: string;
   summaryAr: string;
   payload: Record<string, any>;
@@ -1234,6 +1235,28 @@ const TOOL_DECLARATIONS: FunctionDeclaration[] = [
       },
     },
   },
+  {
+    name: 'prepare_voice_message',
+    description:
+      'تجهيز بطاقة رفع وإرسال تسجيل صوتي طبيعي باسم مستخدم أو مشرف محدد إلى قناة يختارها المالك، ليقوم المالك برفع المقطع الصوتي وإرساله كرسالة صوتية طبيعية داخل القناة.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        senderQuery: {
+          type: Type.STRING,
+          description: 'اسم المستخدم أو المشرف أو المعرف الذي سيُرسل التسجيل الصوتي باسمه (اختياري).',
+        },
+        channelQuery: {
+          type: Type.STRING,
+          description: 'اسم أو معرف القناة المستهدفة (اختياري — يستخدم القناة النشطة أو يتيح للمالك اختيارها).',
+        },
+        caption: {
+          type: Type.STRING,
+          description: 'نص اختياري مرفق مع التسجيل الصوتي (اختياري؛ يُترك فارغاً ليُرسل كتسجيل صوتي صافٍ).',
+        },
+      },
+    },
+  },
 ];
 
 function buildSystemInstruction(thread: AiAssistantThread, openDraft: AiAssistantDraft | null, openAction: AiAssistantPendingAction | null): string {
@@ -1269,7 +1292,9 @@ function buildSystemInstruction(thread: AiAssistantThread, openDraft: AiAssistan
 6. الإجراءات الإدارية للقنوات والرسائل الحساسة (إرسال رسالة قناة/خاصة، إنشاء/تعديل/حذف قناة، إضافة/إزالة عضو، تغيير رتبة مشرف، تثبيت رسالة):
    - استخدم أداة propose_* المناسبة لتجهيز الإجراء وعرض ملخصه الواضح للمالك بانتظار تأكيده الصريح.
    - عندما يرد المالك في رسالة لاحقة بالموافقة الصريحة (مثل: "انشرها"، "اعتمد"، "نعم نفذ"، "موافق") أو الإلغاء، استدعِ confirm_pending.
-7. كن أميناً ودقيقاً: لا تخترع رسائل أو أسماء أو أرقام غير موجودة في نتائج الأدوات، وإذا تعذر تنفيذ شيء اذكر السبب الفعلي مباشرة.
+7. إرسال تسجيلات صوتية باسم مستخدم أو مشرف:
+   - عندما يطلب المالك جعل مستخدم أو مشرف يرسل تسجيلاً صوتياً أو مقطعاً صوتياً أو رسالة صوتية إلى قناة، استدعِ الأداة prepare_voice_message فوراً (مع تمرير senderQuery و channelQuery إن ذكرهما) ليظهر للمالك مربع رفع المقطع الصوتي واختيار المرسل والقناة وإرساله كتسجيل صوتي طبيعي.
+8. كن أميناً ودقيقاً: لا تخترع رسائل أو أسماء أو أرقام غير موجودة في نتائج الأدوات، وإذا تعذر تنفيذ شيء اذكر السبب الفعلي مباشرة.
 
 السياق الحالي:
 ${ctxSummary}`;
@@ -1809,6 +1834,8 @@ export async function confirmPendingAction(
         ? `تم تثبيت الرسالة (${p.messageId}) في قناة «${p.channelName}».`
         : `تم إلغاء تثبيت الرسالة (${p.messageId}) في قناة «${p.channelName}».`;
       targetDesc = `${p.channelName} (${p.messageId})`;
+    } else if (action.actionType === 'send_voice_message') {
+      throw new Error('يرجى رفع المقطع الصوتي داخل بطاقة التسجيل الصوتي أولاً ثم الضغط على زر «إرسال التسجيل الصوتي».');
     }
   } catch (err: any) {
     await appendAuditLog({
@@ -2154,6 +2181,281 @@ export async function resolveInteractionAccountsChoice(
     replyText,
     navigation,
     assistantMessage,
+  };
+}
+
+export async function getVoiceDispatchTargets(): Promise<{
+  users: Array<{ id: number; username: string; displayName: string; role: string; avatarUrl: string | null }>;
+  channels: Array<{ id: string; name: string; visibility: string; isOpenPublic: boolean }>;
+}> {
+  const [allUsers, allChannels] = await Promise.all([
+    getAllUsersList(),
+    getChannelsForUser(OWNER_ID, 'owner'),
+  ]);
+  const roleWeight = (role: string) => (role === 'moderator' ? 0 : role === 'user' ? 1 : 2);
+  const users = allUsers
+    .filter((u) => Number(u.id) > 0 && Number(u.id) < 9000000)
+    .sort((a, b) => roleWeight(a.role) - roleWeight(b.role) || Number(a.id) - Number(b.id))
+    .map((u) => ({
+      id: Number(u.id),
+      username: String(u.username || ''),
+      displayName: String(u.displayName || u.username || ''),
+      role: String(u.role || 'user'),
+      avatarUrl: (u as any).avatarUrl || null,
+    }));
+  const channels = allChannels.map((c) => ({
+    id: String(c.id),
+    name: String(c.name || ''),
+    visibility: String(c.visibility || 'public'),
+    isOpenPublic: Boolean(c.isOpenPublic || (!c.isPrivate && !c.password)),
+  }));
+  return { users, channels };
+}
+
+export async function createVoiceMessagePrompt(opts: {
+  senderQuery?: string | null;
+  channelQuery?: string | null;
+  caption?: string | null;
+  commandText?: string;
+}): Promise<{
+  action: AiAssistantPendingAction;
+  replyText: string;
+  navigation: AiNavigationDirective | null;
+}> {
+  const store = getAiAssistantDiskStore();
+  let thread = ensureThread();
+  const { users, channels } = await getVoiceDispatchTargets();
+
+  const resolvedSender = opts.senderQuery ? await resolveUserTarget(opts.senderQuery) : null;
+  const resolvedChannel = await resolveChannelTarget(opts.channelQuery || null, thread);
+
+  const selectedSender =
+    (resolvedSender && users.find((u) => u.id === resolvedSender.id)) ||
+    users.find((u) => u.role === 'moderator') ||
+    users.find((u) => u.role === 'user') ||
+    users[0] ||
+    null;
+
+  const selectedChannel =
+    (resolvedChannel && channels.find((c) => c.id === resolvedChannel.id)) ||
+    (thread.activeChannelId ? channels.find((c) => c.id === thread.activeChannelId) : undefined) ||
+    channels.find((c) => c.id === 'general_trading' || c.isOpenPublic) ||
+    channels[0] ||
+    null;
+
+  if (selectedChannel) {
+    thread = await updateThreadContext({ activeChannelId: selectedChannel.id, activeChannelName: selectedChannel.name });
+  }
+
+  const now = Date.now();
+  const action: AiAssistantPendingAction = {
+    id: makeId('aiact'),
+    ownerId: OWNER_ID,
+    ownerUsername: OWNER_USERNAME,
+    actionType: 'send_voice_message',
+    titleAr: selectedSender && selectedChannel
+      ? `إرسال تسجيل صوتي باسم «${selectedSender.displayName}» في «${selectedChannel.name}»`
+      : 'تجهيز إرسال تسجيل صوتي في قناة',
+    summaryAr: 'ارفع المقطع الصوتي من جهازك، واختر المستخدم أو المشرف والقناة المستهدفة، ثم اضغط «إرسال التسجيل الصوتي» ليُرسل كرسالة صوتية طبيعية.',
+    payload: {
+      senderId: selectedSender?.id || null,
+      senderName: selectedSender?.displayName || null,
+      senderRole: selectedSender?.role || null,
+      channelId: selectedChannel?.id || null,
+      channelName: selectedChannel?.name || null,
+      caption: String(opts.caption || '').trim(),
+      availableUsers: users,
+      availableChannels: channels,
+    },
+    status: 'pending',
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  store.pendingActions![action.id] = action;
+  saveAiAssistantDiskStore();
+  await tryWriteFirestoreDoc('ai_assistant_pending_actions', action.id, action);
+
+  await appendAuditLog({
+    actionType: 'send_voice_message',
+    command: String(opts.commandText || 'تجهيز تسجيل صوتي'),
+    target: selectedChannel ? `${selectedChannel.name} (${selectedChannel.id})` : 'غير محدد',
+    status: 'pending',
+    details: selectedSender
+      ? `تم فتح بطاقة رفع الصوت (المرسل المبدئي: ${selectedSender.displayName} / ${selectedSender.role}).`
+      : 'تم فتح بطاقة رفع الصوت بانتظار رفع الملف الصوتي.',
+  });
+
+  const senderLabel = selectedSender
+    ? `${selectedSender.role === 'moderator' ? 'المشرف ' : selectedSender.role === 'owner' ? 'القائد ' : ''}${selectedSender.displayName}`
+    : 'لم يُحدد بعد';
+  const chLabel = selectedChannel ? `«${selectedChannel.name}»` : 'لم تُحدد بعد';
+  const replyText = [
+    'جاهز تماماً لإرسال التسجيل الصوتي كتسجيل طبيعي.',
+    `• المرسل المبدئي: ${senderLabel}`,
+    `• القناة المبدئية: ${chLabel}`,
+    '',
+    'ارفع المقطع الصوتي من البطاقة أعلاه (يمكنك تغيير المرسل أو القناة ومعاينة الصوت قبل الإرسال)، ثم اضغط «إرسال التسجيل الصوتي».',
+  ].join('\n');
+
+  return {
+    action,
+    replyText,
+    navigation: selectedChannel ? { tab: 'channels', channelId: selectedChannel.id, channelName: selectedChannel.name } : null,
+  };
+}
+
+export async function sendVoiceMessageViaAi(opts: {
+  actionId?: string | null;
+  senderId: number;
+  channelId: string;
+  audioUrl: string;
+  audioDuration?: number;
+  fileType: string;
+  fileSize: number;
+  caption?: string;
+  commandContext?: string;
+}): Promise<{
+  message: ChannelMessage;
+  channel: ChannelRecord;
+  sender: { id: number; username: string; displayName: string; role: string };
+  action: AiAssistantPendingAction | null;
+  navigation: AiNavigationDirective;
+}> {
+  const cleanUrl = String(opts.audioUrl || '').trim();
+  if (!cleanUrl || (!cleanUrl.startsWith('/uploads/voice/') && !cleanUrl.startsWith('https://'))) {
+    throw new Error('رابط التسجيل الصوتي غير صالح.');
+  }
+  const channel = await getChannelById(String(opts.channelId || '').trim());
+  if (!channel) {
+    throw new Error('القناة المختارة غير موجودة.');
+  }
+  const senderUser = await getUserById(Number(opts.senderId));
+  if (!senderUser) {
+    throw new Error('المستخدم أو المشرف المختار غير موجود.');
+  }
+
+  const now = Date.now();
+  const safeDuration =
+    typeof opts.audioDuration === 'number' && Number.isFinite(opts.audioDuration) && opts.audioDuration > 0
+      ? Math.max(1, Math.min(36000, Math.round(opts.audioDuration)))
+      : undefined;
+  const cleanCaption = sanitizeNoBannedAiDisclaimer(String(opts.caption || '').trim());
+  const msgId = `msg_${now}_${crypto.randomBytes(3).toString('hex')}`;
+
+  const msg: ChannelMessage = {
+    id: msgId,
+    channelId: channel.id,
+    senderId: senderUser.id,
+    senderName: senderUser.displayName || senderUser.username,
+    senderRole: senderUser.role,
+    senderAvatarUrl: senderUser.avatarUrl || null,
+    text: cleanCaption,
+    audioUrl: cleanUrl,
+    ...(safeDuration !== undefined ? { audioDuration: safeDuration } : {}),
+    fileUrl: cleanUrl,
+    fileType: opts.fileType || 'audio/mpeg',
+    fileSize: Math.max(0, Math.floor(Number(opts.fileSize) || 0)),
+    reactions: {},
+    isPinned: false,
+    isDeleted: false,
+    createdByOwnerId: OWNER_ID,
+    timestamp: now,
+  };
+
+  await saveChannelMessage(msg);
+  await updateThreadContext({ activeChannelId: channel.id, activeChannelName: channel.name });
+
+  const rolePrefix =
+    senderUser.role === 'owner'
+      ? '👑 القائد Salim'
+      : senderUser.role === 'moderator'
+        ? `🛡️ المشرف ${msg.senderName}`
+        : msg.senderName;
+  dispatchAuthorizedChatPush({
+    senderId: senderUser.id,
+    senderName: msg.senderName,
+    senderRole: senderUser.role,
+    title: `${rolePrefix} • ${channel.name}`,
+    chatType: 'channel',
+    channelId: channel.id,
+    messageId: msg.id,
+    snippet: '🎤 رسالة صوتية',
+    source: 'ai_assistant_voice_message',
+  }).catch(() => {});
+
+  const store = getAiAssistantDiskStore();
+  let updatedAction: AiAssistantPendingAction | null = null;
+  const roleLabelAr =
+    senderUser.role === 'moderator' ? 'المشرف' : senderUser.role === 'owner' ? 'المالك' : 'المستخدم';
+  const resultText = `تم إرسال التسجيل الصوتي بنجاح باسم ${roleLabelAr} «${msg.senderName}» داخل قناة «${channel.name}» كتسجيل صوتي طبيعي.`;
+
+  if (opts.actionId && store.pendingActions?.[opts.actionId]) {
+    const existing = store.pendingActions[opts.actionId] as AiAssistantPendingAction;
+    if (existing.actionType === 'send_voice_message' && existing.status === 'pending') {
+      updatedAction = {
+        ...existing,
+        status: 'executed',
+        resultMessage: resultText,
+        payload: {
+          ...existing.payload,
+          senderId: senderUser.id,
+          senderName: msg.senderName,
+          senderRole: senderUser.role,
+          channelId: channel.id,
+          channelName: channel.name,
+          sentMessageId: msg.id,
+          audioDuration: safeDuration ?? null,
+        },
+        updatedAt: Date.now(),
+      };
+      store.pendingActions[opts.actionId] = updatedAction;
+      saveAiAssistantDiskStore();
+      await tryWriteFirestoreDoc('ai_assistant_pending_actions', updatedAction.id, updatedAction);
+    }
+  }
+
+  const navigation: AiNavigationDirective = {
+    tab: 'channels',
+    channelId: channel.id,
+    channelName: channel.name,
+    messageId: msg.id,
+  };
+
+  await appendChatMessage({
+    role: 'assistant',
+    text: resultText + (safeDuration ? ` (المدة: ${Math.floor(safeDuration / 60)}:${String(safeDuration % 60).padStart(2, '0')})` : ''),
+    navigation,
+    toolSteps: [
+      {
+        toolName: 'send_voice_message',
+        labelAr: `إرسال تسجيل صوتي (${msg.senderName})`,
+        status: 'ok',
+        summaryAr: `قناة «${channel.name}»`,
+      },
+    ],
+    timestamp: Date.now(),
+  });
+
+  await appendAuditLog({
+    actionType: 'send_voice_message',
+    command: String(opts.commandContext || 'رفع وإرسال تسجيل صوتي'),
+    target: `${channel.name} (${channel.id})`,
+    status: 'success',
+    details: `تم إرسال تسجيل صوتي باسم ${roleLabelAr} ${msg.senderName} (#${senderUser.id})${safeDuration ? ` بمدة ${safeDuration} ثانية` : ''}.`,
+  });
+
+  return {
+    message: msg,
+    channel,
+    sender: {
+      id: senderUser.id,
+      username: senderUser.username,
+      displayName: msg.senderName,
+      role: senderUser.role,
+    },
+    action: updatedAction,
+    navigation,
   };
 }
 
@@ -2603,7 +2905,7 @@ async function tryExecuteDirectArabicCommand(cleanInput: string, turnStartedAt: 
   }
 
   // A. Approve or cancel pending draft/action directly (0 Gemini calls)
-  if (prePending.draft || (prePending.action && prePending.action.actionType !== 'choose_interaction_accounts')) {
+  if (prePending.draft || (prePending.action && prePending.action.actionType !== 'choose_interaction_accounts' && prePending.action.actionType !== 'send_voice_message')) {
     const isCancelPhrase =
       wordsCount <= 6 &&
       /^(?:الغ|ألغ|الغاء|الغي|رفض|توقف|لا تنشر|لا تنفذ|كنسل)(?:\s+(?:المسوده|الاجراء|العمليه|الكل))?[!؟.]*$/.test(norm);
@@ -2704,6 +3006,83 @@ async function tryExecuteDirectArabicCommand(cleanInput: string, turnStartedAt: 
         });
       }
     }
+  }
+
+  // A2. Cancel pending voice upload card via text reply
+  if (prePending.action && prePending.action.actionType === 'send_voice_message') {
+    const wantsCancelVoice =
+      wordsCount <= 6 && /^(?:الغ|ألغ|الغاء|الغي|رفض|توقف|كنسل)(?:\s+(?:التسجيل|الصوتي|المقطع|الطلب|العمليه))?[!؟.]*$/.test(norm);
+    if (wantsCancelVoice) {
+      const cancelled = await cancelPendingAction(prePending.action.id);
+      return finalizeDirectReply({
+        cleanInput,
+        turnStartedAt,
+        thread,
+        replyText: `تم إلغاء بطاقة إرسال التسجيل الصوتي (${cancelled.titleAr}).`,
+        toolSteps: [
+          {
+            toolName: 'send_voice_message',
+            labelAr: 'إلغاء إرسال التسجيل الصوتي',
+            status: 'ok',
+            summaryAr: 'تم الإلغاء بناءً على أمرك.',
+          },
+        ],
+      });
+    }
+  }
+
+  // A3. Direct voice recording dispatch request (0 Gemini calls)
+  const mentionsVoiceNote = /(?:تسجيل\s+صوتي|مقطع\s+صوتي|رساله\s+صوتيه|رسالة\s+صوتية|فويس|بصمه\s+صوتيه|بصمة\s+صوتية|صوتي|صوتيه|صوتية)/.test(norm);
+  const mentionsVoiceAction = /(?:ارسل|يرسل|ترسل|يبعث|ابعث|ارفع|رفع|نزل|ينزل|باسم|خلي|خل|اجعل|اريد|ابغي|أبغى|مستخدم|مشرف|ادمن|عضو)/.test(norm);
+  if (mentionsVoiceNote && mentionsVoiceAction) {
+    let channelQuery: string | null = null;
+    const chMatch = asciiInput.match(/(?:في|الى|إلى|داخل|لقناة|لقناه|بقناة|بقناه|قناة|قناه)\s+(?:قناة|قناه)?\s*([a-zA-Z0-9_\u0600-\u06FF-]+(?:\s+[a-zA-Z0-9_\u0600-\u06FF-]+)?)/i);
+    if (chMatch) {
+      const cand = chMatch[1]
+        .replace(/^(?:قناة|قناه)\s+/i, '')
+        .replace(/\s+(?:باسم|كسجل|كانه|كأنه|طبيعي|الان|الآن).*$/i, '')
+        .trim();
+      const normCand = normalizeArabicForMatch(cand);
+      if (cand && !/^(?:اختارها|اخترها|معينه|محدده|نفسها|النشطه|الحاليه)$/.test(normCand)) {
+        channelQuery = cand;
+      }
+    }
+
+    let senderQuery: string | null = null;
+    const byNameMatch = asciiInput.match(/(?:باسم|عن طريق|من حساب|من خلال)\s+(?:المشرف|مشرف|المستخدم|مستخدم|العضو|عضو|الادمن|ادمن)?\s*(@?[a-zA-Z0-9_\u0600-\u06FF-]+(?:\s+[a-zA-Z0-9_\u0600-\u06FF-]+)?)/i);
+    const makeSendMatch = !byNameMatch
+      ? asciiInput.match(/(?:خلي|خل|اجعل|دع)\s+(?:المشرف|مشرف|المستخدم|مستخدم|العضو|عضو|الادمن|ادمن)?\s*(@?[a-zA-Z0-9_\u0600-\u06FF-]+(?:\s+[a-zA-Z0-9_\u0600-\u06FF-]+)?)\s+(?:يرسل|يبعث|ينزل|ترسل)/i)
+      : null;
+    const rawSender = (byNameMatch?.[1] || makeSendMatch?.[1] || '').trim();
+    if (rawSender) {
+      const cleanSender = rawSender.replace(/\s+(?:يرسل|يبعث|ينزل|تسجيل|مقطع|رساله|رسالة|صوتي|صوتيه|صوتية|في|الى|إلى).*$/i, '').trim();
+      const normSender = normalizeArabicForMatch(cleanSender);
+      if (cleanSender && !/^(?:مستخدم|مشرف|عضو|ادمن|احد|شخص|او|أو|المستخدم|المشرف)$/.test(normSender)) {
+        senderQuery = cleanSender;
+      }
+    }
+
+    const promptRes = await createVoiceMessagePrompt({
+      senderQuery,
+      channelQuery,
+      commandText: cleanInput,
+    });
+    return finalizeDirectReply({
+      cleanInput,
+      turnStartedAt,
+      thread: ensureThread(),
+      pendingActionId: promptRes.action.id,
+      navigation: promptRes.navigation,
+      replyText: promptRes.replyText,
+      toolSteps: [
+        {
+          toolName: 'prepare_voice_message',
+          labelAr: 'تجهيز رفع تسجيل صوتي',
+          status: 'pending_confirmation',
+          summaryAr: promptRes.action.titleAr,
+        },
+      ],
+    });
   }
 
   // B. Direct User Account Creation (0 Gemini calls, strict role: 'user')
@@ -4360,6 +4739,27 @@ export async function processOwnerAiChat(userText: string): Promise<{
             });
           }
           toolResult = { createdCount: created.length, accounts: created, failed };
+        } else if (name === 'prepare_voice_message') {
+          const promptRes = await createVoiceMessagePrompt({
+            senderQuery: args.senderQuery ? String(args.senderQuery) : null,
+            channelQuery: args.channelQuery ? String(args.channelQuery) : null,
+            caption: args.caption ? String(args.caption) : null,
+            commandText: cleanInput,
+          });
+          createdPendingActionId = promptRes.action.id;
+          if (promptRes.navigation) navigationDirective = promptRes.navigation;
+          thread = ensureThread();
+          toolSteps.push({
+            toolName: name,
+            labelAr: 'تجهيز رفع تسجيل صوتي',
+            status: 'pending_confirmation',
+            summaryAr: promptRes.action.titleAr,
+          });
+          toolResult = {
+            pendingConfirmation: true,
+            actionId: promptRes.action.id,
+            summaryAr: promptRes.replyText,
+          };
         } else if (name === 'update_user_account') {
           const target = await resolveUserTarget(String(args.userQuery || ''));
           if (!target) {

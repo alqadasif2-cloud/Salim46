@@ -110,6 +110,55 @@ export function createExpressApp(options?: { enableStaticDist?: boolean }): Expr
   );
 
   const uploadsDir = resolveWritableDir('uploads');
+  const voiceMimeByExt: Record<string, string> = {
+    '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav',
+    '.ogg': 'audio/ogg',
+    '.opus': 'audio/ogg',
+    '.m4a': 'audio/mp4',
+    '.mp4': 'audio/mp4',
+    '.aac': 'audio/aac',
+    '.webm': 'audio/webm',
+    '.amr': 'audio/amr',
+    '.3gp': 'audio/3gpp',
+  };
+  const voiceUploadsDir = path.resolve(uploadsDir, 'voice');
+  app.use('/uploads/voice', (req, res, next) => {
+    const rawOriginal = String(req.originalUrl || req.url || '');
+    let decodedPath = String(req.path || '');
+    try {
+      decodedPath = decodeURIComponent(decodedPath);
+    } catch {
+      res.status(400).end();
+      return;
+    }
+    if (
+      rawOriginal.includes('..') ||
+      rawOriginal.includes('%2e') ||
+      rawOriginal.includes('%2E') ||
+      decodedPath.includes('..') ||
+      decodedPath.includes('\\') ||
+      decodedPath.includes('\0')
+    ) {
+      res.status(400).end();
+      return;
+    }
+    const relName = decodedPath.replace(/^\/+/, '');
+    if (relName) {
+      const resolved = path.resolve(voiceUploadsDir, relName);
+      if (!resolved.startsWith(voiceUploadsDir + path.sep)) {
+        res.status(403).end();
+        return;
+      }
+    }
+    const ext = path.extname(decodedPath).toLowerCase();
+    if (voiceMimeByExt[ext]) {
+      res.setHeader('Content-Type', voiceMimeByExt[ext]);
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Accept-Ranges', 'bytes');
+    next();
+  });
   app.use('/uploads', express.static(uploadsDir));
   app.use('/api', apiRouter);
 

@@ -631,9 +631,21 @@
   /* ---------- 5. SECURITY & SESSION HELPERS ---------- */
   function getApiBase() {
     try {
+      if (typeof window.getSamiServerBaseUrl === 'function') {
+        var resolved = String(window.getSamiServerBaseUrl() || '').trim();
+        if (resolved && /^https?:\/\//i.test(resolved)) {
+          return resolved.replace(/\/+$/, '');
+        }
+      }
       var custom = localStorage.getItem('sami_push_server_url');
-      if (custom && /^https?:\/\//i.test(custom.trim())) {
+      if (custom && /^https?:\/\//i.test(custom.trim()) && custom.indexOf('4nurwkfrbkga5rjfha5jc2') === -1) {
         return custom.trim().replace(/\/+$/, '');
+      }
+      var origin = String(window.location && window.location.origin || '');
+      var host = String(window.location && window.location.hostname || '');
+      var proto = String(window.location && window.location.protocol || '');
+      if (host === 'appassets.androidplatform.net' || proto === 'file:' || proto === 'capacitor:' || proto === 'ionic:' || origin === 'null') {
+        return 'https://ais-pre-rpvmvaahv4u3nbrp2mr4yz-47499881303.europe-west2.run.app';
       }
     } catch (_) {}
     return '';
@@ -1863,6 +1875,7 @@
     if (document.body && document.body.classList) {
       document.body.classList.add('salim-on-channels');
     }
+    ensureChannelBackgroundsReady();
     cleanupOrphanEnhancements(stage);
 
     // 8.1 Mount Premium Advertising Banner Carousel (replacing hidden profile card)
@@ -2015,6 +2028,9 @@
 
     // 8.5 Interactive real-time Channel Filter Bar (non-destructive CSS visibility)
     syncChannelFilters(stage);
+
+    // 8.6 Sync unread message count badges on joined channel cards
+    syncUnreadBadgesInDom(stage);
   }
 
   function classifyChannelCard(card) {
@@ -2176,7 +2192,17 @@
     var t = mut.target;
     if (t && t.nodeType === 1) {
       if (t.getAttribute && t.getAttribute(ENH_ATTR) === '1') return true;
-      if (t.closest && (t.closest('.salim-ad-carousel-shell') || t.closest('.salim-ad-admin-backdrop') || t.closest('.salim-ch-filter-bar') || t.closest('.salim-ch-filter-empty'))) return true;
+      if (
+        t.closest &&
+        (t.closest('.salim-ad-carousel-shell') ||
+          t.closest('.salim-ad-admin-backdrop') ||
+          t.closest('.salim-ch-filter-bar') ||
+          t.closest('.salim-ch-filter-empty') ||
+          t.closest('.salim-ch-unread-badge') ||
+          t.closest('.salim-ch-new-divider'))
+      ) {
+        return true;
+      }
     }
     if (mut.addedNodes && mut.addedNodes.length) {
       var allOwn = true;
@@ -2189,21 +2215,836 @@
       }
       if (allOwn) return true;
     }
+    if (mut.removedNodes && mut.removedNodes.length) {
+      var allOwnRem = true;
+      for (var r = 0; r < mut.removedNodes.length; r++) {
+        var rn = mut.removedNodes[r];
+        if (!rn || rn.nodeType !== 1 || !rn.getAttribute || rn.getAttribute(ENH_ATTR) !== '1') {
+          allOwnRem = false;
+          break;
+        }
+      }
+      if (allOwnRem) return true;
+    }
     return false;
   }
 
+  var chBgsStarted = false;
+  var CH_BG_URLS = [
+    '/assets/ch-medallions/card-gold-flow-opt.jpg',
+    '/assets/ch-medallions/royal-gold-waves-opt.jpg',
+  ];
+
+  function markChannelBgsReady() {
+    if (document.body && document.body.classList && !document.body.classList.contains('salim-ch-bgs-ready')) {
+      document.body.classList.add('salim-ch-bgs-ready');
+    }
+  }
+
+  function ensureChannelBackgroundsReady() {
+    if (!document.body || !document.body.classList) return;
+    if (document.body.classList.contains('salim-ch-bgs-ready')) return;
+
+    var statusMap = window.__salimPredecodedStatus || {};
+    var refs = window.__salimPredecodedImages || {};
+    var allReady = true;
+    for (var i = 0; i < CH_BG_URLS.length; i++) {
+      var u = CH_BG_URLS[i];
+      var preImg = refs[u];
+      var ready = statusMap[u] === 'ready' || Boolean(preImg && preImg.complete && preImg.naturalWidth > 0);
+      if (!ready) {
+        allReady = false;
+        break;
+      }
+    }
+    if (allReady) {
+      markChannelBgsReady();
+      return;
+    }
+
+    if (chBgsStarted) return;
+    chBgsStarted = true;
+
+    var remaining = CH_BG_URLS.length;
+    var doneOne = function () {
+      remaining -= 1;
+      if (remaining <= 0) {
+        markChannelBgsReady();
+      }
+    };
+
+    window.setTimeout(markChannelBgsReady, 1200);
+
+    for (var j = 0; j < CH_BG_URLS.length; j++) {
+      (function (url) {
+        var existing = refs[url];
+        if (statusMap[url] === 'ready' || (existing && existing.complete && existing.naturalWidth > 0)) {
+          doneOne();
+          return;
+        }
+        var img = new Image();
+        try { img.fetchPriority = 'high'; } catch (_) {}
+        img.decoding = 'sync';
+        img.referrerPolicy = 'no-referrer';
+        var finished = false;
+        var finish = function () {
+          if (finished) return;
+          finished = true;
+          if (img.naturalWidth > 0) {
+            window.__salimPredecodedStatus = window.__salimPredecodedStatus || {};
+            window.__salimPredecodedStatus[url] = 'ready';
+            window.__salimPredecodedImages = window.__salimPredecodedImages || {};
+            window.__salimPredecodedImages[url] = img;
+          }
+          doneOne();
+        };
+        img.onload = function () {
+          if (typeof img.decode === 'function') {
+            img.decode().then(finish)['catch'](finish);
+          } else {
+            finish();
+          }
+        };
+        img.onerror = finish;
+        img.src = url;
+        if (img.complete && img.naturalWidth > 0) {
+          img.onload();
+        }
+      })(CH_BG_URLS[j]);
+    }
+  }
+
+  /* ---------- 10. UNREAD MESSAGE BADGES & IN-CHAT "رسائل جديدة" DIVIDER ---------- */
+  var UNREAD_POLL_MS = 15000;
+  var unreadState = {
+    userId: 0,
+    map: {},
+    localReadStates: {},
+    sessionDivider: null,
+    activeChannelId: null,
+    activeMsgs: [],
+    pendingCloseTimer: 0,
+    markReadTimer: 0,
+    pollTimer: 0,
+    fetchInFlight: false,
+    lastFetchAt: 0,
+    initialized: false,
+  };
+
+  function getUnreadAuthUser() {
+    var s = getSession();
+    if (!s || typeof s !== 'object') return null;
+    var uid = Number(s.id || 0);
+    if (!Number.isFinite(uid) || uid <= 0 || uid >= 9000000) return null;
+    if (s.isGuest || String(s.role || '').toLowerCase() === 'guest') return null;
+    if (!s.token) return null;
+    return s;
+  }
+
+  function getReadStateStorageKey(uid) {
+    return 'salim_ch_read_state_v1_' + String(uid);
+  }
+
+  function loadLocalReadStates(uid) {
+    var out = {};
+    if (!uid) return out;
+    try {
+      var raw = localStorage.getItem(getReadStateStorageKey(uid));
+      if (!raw) return out;
+      var parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        Object.keys(parsed).forEach(function (chId) {
+          var e = parsed[chId];
+          if (e && typeof e === 'object' && Number(e.lastReadTimestamp || 0) > 0) {
+            out[chId] = {
+              lastReadTimestamp: Math.floor(Number(e.lastReadTimestamp || 0)),
+              lastReadMessageId: typeof e.lastReadMessageId === 'string' ? e.lastReadMessageId : null,
+              updatedAt: Math.floor(Number(e.updatedAt || 0)),
+              synced: Boolean(e.synced),
+            };
+          }
+        });
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  function saveLocalReadStates(uid, map) {
+    if (!uid) return;
+    try {
+      localStorage.setItem(getReadStateStorageKey(uid), JSON.stringify(map || {}));
+    } catch (_) {}
+  }
+
+  function ensureUnreadUserContext() {
+    var u = getUnreadAuthUser();
+    var uid = u ? Number(u.id) : 0;
+    if (uid !== unreadState.userId) {
+      unreadState.userId = uid;
+      unreadState.map = {};
+      unreadState.localReadStates = uid ? loadLocalReadStates(uid) : {};
+      unreadState.sessionDivider = null;
+      unreadState.activeChannelId = null;
+      unreadState.activeMsgs = [];
+      unreadState.lastFetchAt = 0;
+      try {
+        window.__SALIM_HOLD_AUTO_SCROLL = null;
+      } catch (_) {}
+    }
+    return u;
+  }
+
+  function getUnreadHeaders(user) {
+    var headers = { 'Content-Type': 'application/json' };
+    if (user && user.token) {
+      headers['Authorization'] = 'Bearer ' + user.token;
+    }
+    if (user && user.id) {
+      try {
+        headers['x-sami-session'] = encodeURIComponent(
+          JSON.stringify({
+            id: user.id,
+            username: user.username || '',
+            displayName: user.displayName || '',
+            role: user.role || 'user',
+            isGuest: Boolean(user.isGuest),
+          })
+        );
+      } catch (_) {}
+    }
+    return headers;
+  }
+
+  function getCachedChannelMessagesLocal(channelId) {
+    if (!channelId) return [];
+    try {
+      var raw = localStorage.getItem('sami_cached_channel_msgs_' + channelId);
+      if (!raw) return [];
+      var arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function computeUnreadFromMessages(channelId, msgs, userId, explicitReadState) {
+    var arr = Array.isArray(msgs) ? msgs : [];
+    var uid = Number(userId || 0);
+    var viewerKey = uid > 0 ? 'u_' + uid : '';
+    var lastReadTs = explicitReadState ? Number(explicitReadState.lastReadTimestamp || 0) : 0;
+    var lastReadMsgId = explicitReadState && explicitReadState.lastReadMessageId ? String(explicitReadState.lastReadMessageId) : null;
+    var hasExplicit = lastReadTs > 0;
+
+    var eligible = arr
+      .filter(function (m) {
+        return m && m.id && !m.isDeleted;
+      })
+      .sort(function (a, b) {
+        return Number(a.timestamp || 0) - Number(b.timestamp || 0) || String(a.id).localeCompare(String(b.id));
+      });
+
+    var unread = eligible.filter(function (m) {
+      if (Number(m.senderId) === uid) return false;
+      var ts = Number(m.timestamp || 0);
+      var id = String(m.id);
+      var viewed = Array.isArray(m.viewedBy) ? m.viewedBy.map(String) : [];
+      if (hasExplicit) {
+        if (ts > lastReadTs) return true;
+        if (ts === lastReadTs && lastReadMsgId && id !== lastReadMsgId && viewed.indexOf(viewerKey) === -1) return true;
+        return false;
+      }
+      return viewed.indexOf(viewerKey) === -1;
+    });
+
+    var latest = eligible.length > 0 ? eligible[eligible.length - 1] : null;
+    return {
+      channelId: channelId,
+      unreadCount: unread.length,
+      firstUnreadMessageId: unread.length > 0 ? String(unread[0].id) : null,
+      firstUnreadTimestamp: unread.length > 0 ? Number(unread[0].timestamp || 0) : null,
+      lastReadTimestamp: lastReadTs,
+      lastReadMessageId: lastReadMsgId,
+      latestMessageTimestamp: latest ? Number(latest.timestamp || 0) : 0,
+      latestMessageId: latest ? String(latest.id) : null,
+      unreadMessageIds: unread.slice(0, 50).map(function (m) { return String(m.id); }),
+    };
+  }
+
+  function applyLocalReadSuppression(chId, info) {
+    if (!info) return null;
+    var local = unreadState.localReadStates[chId];
+    if (!local || !local.lastReadTimestamp) return info;
+    var localTs = Number(local.lastReadTimestamp || 0);
+    var srvLatest = Number(info.latestMessageTimestamp || 0);
+    var srvLastRead = Number(info.lastReadTimestamp || 0);
+    if (localTs > srvLastRead && (srvLatest === 0 || localTs >= srvLatest)) {
+      return {
+        channelId: chId,
+        unreadCount: 0,
+        firstUnreadMessageId: null,
+        firstUnreadTimestamp: null,
+        lastReadTimestamp: Math.max(localTs, srvLastRead),
+        lastReadMessageId: local.lastReadMessageId || info.lastReadMessageId || null,
+        latestMessageTimestamp: srvLatest,
+        latestMessageId: info.latestMessageId || null,
+        unreadMessageIds: [],
+      };
+    }
+    return info;
+  }
+
+  function syncUnreadBadgesInDom(rootScope) {
+    var scope = rootScope || document;
+    var cards = scope.querySelectorAll('.salim-ch-card[data-salim-ch-id]');
+    if (!cards.length) return;
+    var user = ensureUnreadUserContext();
+
+    for (var i = 0; i < cards.length; i++) {
+      var card = cards[i];
+      var chId = card.getAttribute('data-salim-ch-id') || '';
+      var joinedAttr = card.getAttribute('data-salim-ch-joined');
+      var isJoined = joinedAttr === '1';
+      var existing = card.querySelector('.salim-ch-unread-badge');
+
+      if (!user || !chId || !isJoined) {
+        if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+        card.classList.remove('salim-ch-has-unread');
+        continue;
+      }
+
+      var rawInfo = unreadState.map[chId];
+      var info = rawInfo ? applyLocalReadSuppression(chId, rawInfo) : null;
+      var count = info ? Math.max(0, Math.floor(Number(info.unreadCount || 0))) : 0;
+
+      if (count <= 0) {
+        if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+        card.classList.remove('salim-ch-has-unread');
+        continue;
+      }
+
+      var label = count > 99 ? '+99' : String(count);
+      var aria = count === 1 ? 'رسالة واحدة غير مقروءة' : count === 2 ? 'رسالتان غير مقروءتين' : count + ' رسائل غير مقروءة';
+      card.classList.add('salim-ch-has-unread');
+
+      if (existing) {
+        if (existing.textContent !== label) existing.textContent = label;
+        if (existing.getAttribute('aria-label') !== aria) existing.setAttribute('aria-label', aria);
+      } else {
+        var nameEl = card.querySelector('.salim-ch-name');
+        if (nameEl && nameEl.parentNode) {
+          var badge = document.createElement('div');
+          badge.className = 'salim-ch-unread-badge';
+          badge.setAttribute(ENH_ATTR, '1');
+          badge.setAttribute('role', 'status');
+          badge.setAttribute('aria-label', aria);
+          badge.setAttribute('dir', 'ltr');
+          badge.textContent = label;
+          if (nameEl.nextSibling) {
+            nameEl.parentNode.insertBefore(badge, nameEl.nextSibling);
+          } else {
+            nameEl.parentNode.appendChild(badge);
+          }
+        }
+      }
+    }
+  }
+
+  function fetchUnreadSummary(force) {
+    var user = ensureUnreadUserContext();
+    if (!user) {
+      syncUnreadBadgesInDom();
+      return;
+    }
+    var now = Date.now();
+    if (unreadState.fetchInFlight) return;
+    if (!force && now - unreadState.lastFetchAt < 2500) return;
+
+    unreadState.fetchInFlight = true;
+    unreadState.lastFetchAt = now;
+    var reqUserId = Number(user.id);
+
+    fetch(getApiBase() + '/api/channels/unread-summary', {
+      method: 'GET',
+      headers: getUnreadHeaders(user),
+    })
+      .then(function (resp) {
+        return resp.ok ? resp.json() : null;
+      })
+      .then(function (data) {
+        if (!data || !data.success || !data.summary || typeof data.summary !== 'object') return;
+        if (unreadState.userId !== reqUserId) return;
+        var nextMap = {};
+        Object.keys(data.summary).forEach(function (chId) {
+          var entry = data.summary[chId];
+          if (!entry || typeof entry !== 'object') return;
+          // If server has a newer authoritative lastReadTimestamp, sync it down locally
+          var local = unreadState.localReadStates[chId];
+          var srvReadTs = Number(entry.lastReadTimestamp || 0);
+          if (srvReadTs > 0 && (!local || srvReadTs > Number(local.lastReadTimestamp || 0))) {
+            unreadState.localReadStates[chId] = {
+              lastReadTimestamp: srvReadTs,
+              lastReadMessageId: entry.lastReadMessageId || null,
+              updatedAt: Date.now(),
+            };
+          }
+          nextMap[chId] = applyLocalReadSuppression(chId, entry);
+        });
+        saveLocalReadStates(reqUserId, unreadState.localReadStates);
+        unreadState.map = nextMap;
+        syncUnreadBadgesInDom();
+        // If user just entered a channel before summary loaded, initialize its divider snapshot now
+        if (unreadState.activeChannelId && !unreadState.sessionDivider) {
+          initSessionDividerForChannel(unreadState.activeChannelId);
+          renderInChatNewDivider();
+        }
+      })
+      .catch(function () {})
+      .finally(function () {
+        unreadState.fetchInFlight = false;
+      });
+  }
+
+  function markChannelRead(chId, msgs, useKeepAlive) {
+    var user = ensureUnreadUserContext();
+    if (!user || !chId) return;
+    var list = Array.isArray(msgs) && msgs.length ? msgs : (unreadState.activeChannelId === chId ? unreadState.activeMsgs : getCachedChannelMessagesLocal(chId));
+    var eligible = list.filter(function (m) {
+      return m && m.id && !m.isDeleted;
+    });
+    eligible.sort(function (a, b) {
+      return Number(a.timestamp || 0) - Number(b.timestamp || 0) || String(a.id).localeCompare(String(b.id));
+    });
+
+    var latest = eligible.length > 0 ? eligible[eligible.length - 1] : null;
+    var srvInfo = unreadState.map[chId];
+    var ts = latest ? Math.floor(Number(latest.timestamp || 0)) : Math.floor(Number((srvInfo && srvInfo.latestMessageTimestamp) || Date.now()));
+    var msgId = latest ? String(latest.id) : (srvInfo && srvInfo.latestMessageId ? String(srvInfo.latestMessageId) : null);
+    if (!Number.isFinite(ts) || ts <= 0) ts = Date.now();
+
+    var prevLocal = unreadState.localReadStates[chId];
+    var nextTs = prevLocal ? Math.max(Number(prevLocal.lastReadTimestamp || 0), ts) : ts;
+    var nextMsgId = prevLocal && Number(prevLocal.lastReadTimestamp || 0) > ts
+      ? (prevLocal.lastReadMessageId || null)
+      : (msgId || (prevLocal && prevLocal.lastReadMessageId) || null);
+
+    var alreadySynced = prevLocal && Number(prevLocal.lastReadTimestamp || 0) === nextTs && (prevLocal.lastReadMessageId || null) === nextMsgId && Boolean(prevLocal.synced);
+    if (alreadySynced) {
+      return;
+    }
+
+    unreadState.localReadStates[chId] = {
+      lastReadTimestamp: nextTs,
+      lastReadMessageId: nextMsgId,
+      updatedAt: Date.now(),
+      synced: false,
+    };
+    saveLocalReadStates(user.id, unreadState.localReadStates);
+
+    unreadState.map[chId] = {
+      channelId: chId,
+      unreadCount: 0,
+      firstUnreadMessageId: null,
+      firstUnreadTimestamp: null,
+      lastReadTimestamp: nextTs,
+      lastReadMessageId: nextMsgId,
+      latestMessageTimestamp: Math.max(nextTs, Number((srvInfo && srvInfo.latestMessageTimestamp) || 0)),
+      latestMessageId: nextMsgId || (srvInfo && srvInfo.latestMessageId) || null,
+      unreadMessageIds: [],
+    };
+    syncUnreadBadgesInDom();
+
+    var url = getApiBase() + '/api/channels/' + encodeURIComponent(chId) + '/mark-read';
+    var payload = JSON.stringify({
+      lastReadTimestamp: nextTs,
+      lastReadMessageId: nextMsgId,
+    });
+
+    try {
+      fetch(url, {
+        method: 'POST',
+        headers: getUnreadHeaders(user),
+        body: payload,
+        keepalive: Boolean(useKeepAlive),
+      })
+        .then(function (resp) { return resp.ok ? resp.json() : null; })
+        .then(function (data) {
+          if (data && data.success && data.state && unreadState.userId === Number(user.id)) {
+            var stTs = Number(data.state.lastReadTimestamp || 0);
+            if (stTs > 0) {
+              var cur = unreadState.localReadStates[chId];
+              if (!cur || stTs >= Number(cur.lastReadTimestamp || 0)) {
+                unreadState.localReadStates[chId] = {
+                  lastReadTimestamp: stTs,
+                  lastReadMessageId: data.state.lastReadMessageId || nextMsgId || null,
+                  updatedAt: Date.now(),
+                  synced: true,
+                };
+                saveLocalReadStates(user.id, unreadState.localReadStates);
+              }
+            }
+          }
+        })
+        .catch(function () {});
+    } catch (_) {}
+  }
+
+  function scheduleLiveMarkRead(chId, msgs) {
+    if (!chId || document.hidden) return;
+    if (unreadState.markReadTimer) window.clearTimeout(unreadState.markReadTimer);
+    unreadState.markReadTimer = window.setTimeout(function () {
+      unreadState.markReadTimer = 0;
+      if (unreadState.activeChannelId === chId && !document.hidden) {
+        markChannelRead(chId, msgs, false);
+      }
+    }, 900);
+  }
+
+  function initSessionDividerForChannel(chId) {
+    var user = ensureUnreadUserContext();
+    if (!user || !chId) return;
+    if (unreadState.sessionDivider && unreadState.sessionDivider.channelId === chId) {
+      return;
+    }
+
+    var info = unreadState.map[chId] ? applyLocalReadSuppression(chId, unreadState.map[chId]) : null;
+    if (!info || Number(info.unreadCount || 0) <= 0) {
+      var localState = unreadState.localReadStates[chId];
+      var liveMsgs = (unreadState.activeChannelId === chId && unreadState.activeMsgs.length > 0)
+        ? unreadState.activeMsgs
+        : getCachedChannelMessagesLocal(chId);
+      if (liveMsgs.length > 0 && localState && localState.lastReadTimestamp > 0) {
+        var computed = computeUnreadFromMessages(chId, liveMsgs, user.id, localState);
+        if (computed.unreadCount > 0) {
+          info = computed;
+        }
+      }
+    }
+
+    if (info && Number(info.unreadCount || 0) > 0) {
+      unreadState.sessionDivider = {
+        channelId: chId,
+        count: Math.floor(Number(info.unreadCount || 0)),
+        firstUnreadMessageId: info.firstUnreadMessageId ? String(info.firstUnreadMessageId) : null,
+        firstUnreadTimestamp: Number(info.firstUnreadTimestamp || 0),
+        lastReadTimestamp: Number(info.lastReadTimestamp || 0),
+        lastReadMessageId: info.lastReadMessageId ? String(info.lastReadMessageId) : null,
+        scrolled: false,
+        markedRead: false,
+      };
+      try {
+        window.__SALIM_HOLD_AUTO_SCROLL = chId;
+      } catch (_) {}
+    } else {
+      unreadState.sessionDivider = {
+        channelId: chId,
+        count: 0,
+        firstUnreadMessageId: null,
+        firstUnreadTimestamp: 0,
+        lastReadTimestamp: Number((info && info.lastReadTimestamp) || (unreadState.localReadStates[chId] && unreadState.localReadStates[chId].lastReadTimestamp) || 0),
+        lastReadMessageId: null,
+        scrolled: true,
+        markedRead: false,
+      };
+      try {
+        if (window.__SALIM_HOLD_AUTO_SCROLL === chId) {
+          window.__SALIM_HOLD_AUTO_SCROLL = null;
+        }
+      } catch (_) {}
+    }
+  }
+
+  function buildNewMessagesDividerEl(count) {
+    var wrap = document.createElement('div');
+    wrap.className = 'salim-ch-new-divider';
+    wrap.setAttribute(ENH_ATTR, '1');
+    wrap.setAttribute('role', 'separator');
+    wrap.setAttribute('dir', 'rtl');
+    wrap.setAttribute('aria-label', count > 0 ? 'رسائل جديدة: ' + count : 'رسائل جديدة');
+
+    var lineR = document.createElement('span');
+    lineR.className = 'salim-ch-new-divider-line';
+
+    var pill = document.createElement('span');
+    pill.className = 'salim-ch-new-divider-pill';
+
+    var dot = document.createElement('span');
+    dot.className = 'salim-ch-new-divider-dot';
+    dot.setAttribute('aria-hidden', 'true');
+
+    var txt = document.createElement('span');
+    txt.className = 'salim-ch-new-divider-text';
+    txt.textContent = 'رسائل جديدة';
+
+    pill.appendChild(dot);
+    pill.appendChild(txt);
+
+    if (count > 0) {
+      var cnt = document.createElement('span');
+      cnt.className = 'salim-ch-new-divider-count';
+      cnt.setAttribute('dir', 'ltr');
+      cnt.textContent = count > 99 ? '+99' : String(count);
+      pill.appendChild(cnt);
+    }
+
+    var lineL = document.createElement('span');
+    lineL.className = 'salim-ch-new-divider-line';
+
+    wrap.appendChild(lineR);
+    wrap.appendChild(pill);
+    wrap.appendChild(lineL);
+    return wrap;
+  }
+
+  function renderInChatNewDivider() {
+    var container = document.querySelector('[data-salim-chat-ch]');
+    if (!container) return;
+    var chId = container.getAttribute('data-salim-chat-ch') || '';
+    if (!chId) return;
+
+    var user = ensureUnreadUserContext();
+    if (!user) return;
+
+    if (unreadState.activeChannelId !== chId) {
+      unreadState.activeChannelId = chId;
+      if (Array.isArray(window.__SALIM_ACTIVE_CHAT_MSGS) && window.__SALIM_ACTIVE_CHAT_CH === chId) {
+        unreadState.activeMsgs = window.__SALIM_ACTIVE_CHAT_MSGS;
+      }
+      initSessionDividerForChannel(chId);
+    }
+
+    var snap = unreadState.sessionDivider;
+    if (!snap || snap.channelId !== chId) return;
+
+    var liveMsgs = (Array.isArray(window.__SALIM_ACTIVE_CHAT_MSGS) && window.__SALIM_ACTIVE_CHAT_CH === chId)
+      ? window.__SALIM_ACTIVE_CHAT_MSGS
+      : unreadState.activeMsgs;
+
+    if (snap.count <= 0) {
+      // No unread divider needed for this open session; keep read state synced if messages are visible
+      var oldDiv = container.querySelector('.salim-ch-new-divider');
+      if (oldDiv && oldDiv.parentNode) oldDiv.parentNode.removeChild(oldDiv);
+      if (liveMsgs && liveMsgs.length > 0 && !snap.markedRead) {
+        snap.markedRead = true;
+        scheduleLiveMarkRead(chId, liveMsgs);
+      }
+      return;
+    }
+
+    // Locate the first unread message element in the DOM
+    var targetEl = null;
+    if (snap.firstUnreadMessageId) {
+      targetEl = document.getElementById('chat-msg-' + snap.firstUnreadMessageId);
+      if (targetEl && !container.contains(targetEl)) targetEl = null;
+    }
+    if (!targetEl && Array.isArray(liveMsgs) && liveMsgs.length > 0) {
+      var uid = Number(user.id);
+      var sorted = liveMsgs
+        .filter(function (m) { return m && m.id && !m.isDeleted; })
+        .sort(function (a, b) {
+          return Number(a.timestamp || 0) - Number(b.timestamp || 0) || String(a.id).localeCompare(String(b.id));
+        });
+      for (var i = 0; i < sorted.length; i++) {
+        var m = sorted[i];
+        if (Number(m.senderId) === uid) continue;
+        var ts = Number(m.timestamp || 0);
+        var matchByTs = snap.lastReadTimestamp > 0
+          ? ts > snap.lastReadTimestamp
+          : snap.firstUnreadTimestamp > 0
+            ? ts >= snap.firstUnreadTimestamp
+            : false;
+        if (matchByTs) {
+          var cand = document.getElementById('chat-msg-' + m.id);
+          if (cand && container.contains(cand)) {
+            targetEl = cand;
+            snap.firstUnreadMessageId = String(m.id);
+            break;
+          }
+        }
+      }
+    }
+
+    if (!targetEl || !targetEl.parentNode) {
+      // Messages may still be loading from Firestore/API — wait for next update without marking read yet
+      return;
+    }
+
+    var existingDiv = container.querySelector('.salim-ch-new-divider');
+    if (!existingDiv || existingDiv.nextElementSibling !== targetEl) {
+      if (existingDiv && existingDiv.parentNode) {
+        existingDiv.parentNode.removeChild(existingDiv);
+      }
+      var dividerEl = buildNewMessagesDividerEl(snap.count);
+      targetEl.parentNode.insertBefore(dividerEl, targetEl);
+      existingDiv = dividerEl;
+    }
+
+    if (!snap.scrolled && existingDiv) {
+      snap.scrolled = true;
+      window.setTimeout(function () {
+        try {
+          if (existingDiv && existingDiv.isConnected) {
+            existingDiv.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        } catch (_) {}
+        window.setTimeout(function () {
+          try {
+            if (window.__SALIM_HOLD_AUTO_SCROLL === chId) {
+              window.__SALIM_HOLD_AUTO_SCROLL = null;
+            }
+          } catch (_) {}
+        }, 550);
+      }, 120);
+    }
+
+    if (!snap.markedRead) {
+      snap.markedRead = true;
+      // Once unread messages and divider are actually displayed, persist read state immediately
+      // while keeping the frozen session divider visible until the user exits this chat.
+      markChannelRead(chId, liveMsgs, false);
+    }
+  }
+
+  function handleActiveChannelOpen(chId) {
+    if (unreadState.pendingCloseTimer) {
+      window.clearTimeout(unreadState.pendingCloseTimer);
+      unreadState.pendingCloseTimer = 0;
+    }
+    if (!chId) {
+      handleActiveChannelClose(unreadState.activeChannelId);
+      return;
+    }
+    var user = ensureUnreadUserContext();
+    if (!user) return;
+    if (unreadState.activeChannelId !== chId) {
+      // If switching directly from one channel to another, finalize previous channel read state first
+      if (unreadState.activeChannelId) {
+        markChannelRead(unreadState.activeChannelId, unreadState.activeMsgs, false);
+      }
+      unreadState.activeChannelId = chId;
+      unreadState.activeMsgs = (Array.isArray(window.__SALIM_ACTIVE_CHAT_MSGS) && window.__SALIM_ACTIVE_CHAT_CH === chId)
+        ? window.__SALIM_ACTIVE_CHAT_MSGS
+        : [];
+      unreadState.sessionDivider = null;
+      initSessionDividerForChannel(chId);
+    }
+    window.requestAnimationFrame(renderInChatNewDivider);
+  }
+
+  function handleActiveChannelClose(closingChId) {
+    var targetCh = closingChId || unreadState.activeChannelId;
+    if (unreadState.pendingCloseTimer) {
+      window.clearTimeout(unreadState.pendingCloseTimer);
+    }
+    unreadState.pendingCloseTimer = window.setTimeout(function () {
+      unreadState.pendingCloseTimer = 0;
+      // Ignore if React merely refreshed the same channel object
+      if (targetCh && window.__SALIM_ACTIVE_CHAT_CH === targetCh) return;
+      if (targetCh) {
+        markChannelRead(targetCh, unreadState.activeMsgs, true);
+      }
+      if (unreadState.activeChannelId === targetCh || !window.__SALIM_ACTIVE_CHAT_CH) {
+        unreadState.activeChannelId = null;
+        unreadState.activeMsgs = [];
+        unreadState.sessionDivider = null;
+        try {
+          window.__SALIM_HOLD_AUTO_SCROLL = null;
+        } catch (_) {}
+      }
+      window.setTimeout(function () {
+        fetchUnreadSummary(true);
+      }, 280);
+    }, 120);
+  }
+
+  function initUnreadEngine() {
+    if (unreadState.initialized) return;
+    unreadState.initialized = true;
+    ensureUnreadUserContext();
+
+    window.addEventListener('salim_active_channel_changed', function (ev) {
+      var chId = ev && ev.detail ? ev.detail.channelId : null;
+      handleActiveChannelOpen(chId);
+    });
+
+    window.addEventListener('salim_channel_msgs_updated', function (ev) {
+      var chId = ev && ev.detail ? ev.detail.channelId : null;
+      if (!chId) return;
+      if (Array.isArray(window.__SALIM_ACTIVE_CHAT_MSGS) && window.__SALIM_ACTIVE_CHAT_CH === chId) {
+        unreadState.activeMsgs = window.__SALIM_ACTIVE_CHAT_MSGS;
+      }
+      if (unreadState.activeChannelId !== chId) {
+        handleActiveChannelOpen(chId);
+      } else {
+        window.requestAnimationFrame(renderInChatNewDivider);
+        // If new messages arrive while this channel is open & visible, mark them read smoothly
+        if (!document.hidden && unreadState.sessionDivider && unreadState.sessionDivider.markedRead) {
+          scheduleLiveMarkRead(chId, unreadState.activeMsgs);
+        }
+      }
+    });
+
+    window.addEventListener('salim_active_channel_closing', function (ev) {
+      var chId = ev && ev.detail ? ev.detail.channelId : null;
+      handleActiveChannelClose(chId);
+    });
+
+    window.addEventListener('pagehide', function () {
+      if (unreadState.activeChannelId) {
+        markChannelRead(unreadState.activeChannelId, unreadState.activeMsgs, true);
+      }
+    });
+
+    window.addEventListener('focus', function () {
+      fetchUnreadSummary(false);
+    });
+
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        if (unreadState.activeChannelId) {
+          markChannelRead(unreadState.activeChannelId, unreadState.activeMsgs, true);
+        }
+      } else {
+        fetchUnreadSummary(true);
+      }
+    });
+
+    window.addEventListener('storage', function (ev) {
+      if (ev.key === 'sami_auth_user_session') {
+        ensureUnreadUserContext();
+        fetchUnreadSummary(true);
+      }
+    });
+
+    fetchUnreadSummary(true);
+    unreadState.pollTimer = window.setInterval(function () {
+      if (!document.hidden) {
+        fetchUnreadSummary(false);
+      }
+    }, UNREAD_POLL_MS);
+
+    // Expose read-only debug/hook helper for seamless integration
+    window.__SalimChannelUnread = {
+      refresh: function () { fetchUnreadSummary(true); },
+      getSummary: function () { return Object.assign({}, unreadState.map); },
+    };
+  }
+
   function init() {
+    ensureChannelBackgroundsReady();
     var root = document.getElementById('root') || document.body;
     if (root && typeof MutationObserver === 'function') {
       var obs = new MutationObserver(function (muts) {
         for (var i = 0; i < muts.length; i++) {
           if (!isOwnMutation(muts[i])) {
             scheduleEnhance();
+            if (unreadState.activeChannelId || document.querySelector('[data-salim-chat-ch]')) {
+              window.requestAnimationFrame(renderInChatNewDivider);
+            }
             return;
           }
         }
       });
-      obs.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+      obs.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'data-salim-ch-joined', 'data-salim-chat-ch'] });
     }
     document.addEventListener('visibilitychange', function () {
       if (document.hidden) stopAutoPlay();
@@ -2214,7 +3055,9 @@
         renderCarouselContents();
       }
     });
+    initUnreadEngine();
     enhanceStage();
+    renderInChatNewDivider();
   }
 
   if (document.readyState === 'loading') {

@@ -13,8 +13,8 @@
       "verifiedChannels": {},
       "isRestrictedAdmin": false,
       "isMessagingBlocked": false,
-      "createdAt": 1797372623905,
-      "updatedAt": 1797372623905
+      "createdAt": 1797972553725,
+      "updatedAt": 1797972553725
     },
     "76": {
       "id": 76,
@@ -287,7 +287,43 @@
         "updatedAt": 1795406001000
       }
     },
-    "messages": [],
+    "messages": [
+      {
+        "id": "aimsg_1797970417664_43102dca",
+        "threadId": "owner_salim_1",
+        "ownerId": 1,
+        "ownerUsername": "Salim",
+        "role": "user",
+        "text": "اعرض كل القنوات المتاحة",
+        "toolSteps": null,
+        "draftId": null,
+        "pendingActionId": null,
+        "navigation": null,
+        "createdAccounts": null,
+        "timestamp": 1797970417466
+      },
+      {
+        "id": "aimsg_1797970417885_9812bed5",
+        "threadId": "owner_salim_1",
+        "ownerId": 1,
+        "ownerUsername": "Salim",
+        "role": "assistant",
+        "text": "القنوات المتاحة في التطبيق (8): 1. «القناة العامة» (channel_1794796754197_tt9n7) — مفتوحة للجميع | الأعضاء: 67000\n2. «Salim VIP الأسبوعية» (channel_1794797942191_wzclo) — مغلقة بكلمة مرور | الأعضاء: 12\n3. «Salim Scalping ⚡» (channel_1794801890515_2k4f1) — مغلقة بكلمة مرور | الأعضاء: 1300\n4. «الرحلة الى 3000$» (channel_1794802311316_uz1mr) — مغلقة بكلمة مرور | الأعضاء: 40\n5. «الاداره» (channel_1794981651687_gyym1) — مخفية | الأعضاء: 5\n6. «Physical Gold — شراء وبيع الذهب» (channel_1795322422834_dpn0p) — مغلقة بكلمة مرور | الأعضاء: 1500\n7. «قناة سليم2» (channel_1795298054531_8keyi) — مخفية | الأعضاء: 2\n8. «556» (channel_1795501139905_jpo8l) — مخفية | الأعضاء: 1",
+        "toolSteps": [
+          {
+            "toolName": "list_channels",
+            "labelAr": "استعراض القنوات",
+            "status": "ok",
+            "summaryAr": "تم جلب 8 قناة."
+          }
+        ],
+        "draftId": null,
+        "pendingActionId": null,
+        "navigation": null,
+        "createdAccounts": null,
+        "timestamp": 1797970417885
+      }
+    ],
     "drafts": {
       "aidraft_1795297641840_528818bf": {
         "id": "aidraft_1795297641840_528818bf",
@@ -509,5 +545,14 @@
       "createdAt": 1766000005000,
       "updatedAt": 1766000005000
     }
-  ]
+  ],
+  "channelReadStates": {
+    "1": {
+      "channel_1794801890515_2k4f1": {
+        "lastReadTimestamp": 1797373077182,
+        "lastReadMessageId": "msg_1797373077182_1_tko8x7",
+        "updatedAt": 1797975951414
+      }
+    }
+  }
 }

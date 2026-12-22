@@ -49,7 +49,7 @@ object SalimPushStandbyHelper {
     const val UPDATES_CHANNEL_ID = "salim_app_updates_v2"
     const val STANDBY_CHANNEL_ID = "salim_standby_service_v1"
     const val ACTION_FCM_FOREGROUND_MESSAGE = "com.salim.tradingchallengetracker.FCM_FOREGROUND_MESSAGE"
-    const val DEFAULT_SERVER_URL = "https://ais-pre-4nurwkfrbkga5rjfha5jc2-507395837464.europe-west2.run.app"
+    const val DEFAULT_SERVER_URL = "https://ais-pre-rpvmvaahv4u3nbrp2mr4yz-47499881303.europe-west2.run.app"
 
     private const val WATCHDOG_WORK_NAME = "salim_push_watchdog_periodic"
     private const val RECOVERY_WORK_NAME = "salim_push_recovery_once"
@@ -161,6 +161,7 @@ object SalimPushStandbyHelper {
                 host.contains("wrwn7qrad4ng4e3ejalosp") ||
                 host.contains("puwra2x2ecorh5lpokb4yk") ||
                 host.contains("ais-pre-ljvmb2ezkv67qiojp5xgpk") ||
+                host.contains("4nurwkfrbkga5rjfha5jc2") ||
                 host.endsWith(".usercontent.goog")
             ) {
                 ""
