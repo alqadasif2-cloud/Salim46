@@ -479,6 +479,7 @@ class MainActivity : ComponentActivity() {
 
     private fun handleExternalUrlIfNeeded(url: String, parsedUri: Uri): Boolean {
         val host = parsedUri.host ?: ""
+        val scheme = (parsedUri.scheme ?: "").lowercase()
         if (host == "appassets.androidplatform.net" ||
             url.startsWith("about:") ||
             url.startsWith("blob:") ||
@@ -486,8 +487,13 @@ class MainActivity : ComponentActivity() {
         ) {
             return false
         }
+        if (scheme != "http" && scheme != "https" && scheme != "mailto" && scheme != "tel") {
+            return true
+        }
         return try {
-            val intent = Intent(Intent.ACTION_VIEW, parsedUri)
+            val intent = Intent(Intent.ACTION_VIEW, parsedUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             startActivity(intent)
             true
         } catch (_: Throwable) {
@@ -931,8 +937,13 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface
         fun openExternalBrowser(url: String?): Boolean {
             return try {
-                if (url.isNullOrBlank()) return false
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url.trim())).apply {
+                val trimmed = url?.trim() ?: return false
+                if (trimmed.isEmpty()) return false
+                val parsed = Uri.parse(trimmed)
+                val scheme = (parsed.scheme ?: "").lowercase()
+                if (scheme != "http" && scheme != "https") return false
+                if (parsed.host.isNullOrBlank()) return false
+                val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 startActivity(intent)
