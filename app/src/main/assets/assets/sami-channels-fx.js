@@ -1087,6 +1087,7 @@
   function isOwnFxMutation(mut) {
     var t = mut.target;
     if (!t) return false;
+    if (t.nodeType === 1 && t.closest && t.closest('.salim-nav-dock-wrap')) return true;
     if (t.classList) {
       if (
         t.classList.contains('salim-electric-canvas') ||

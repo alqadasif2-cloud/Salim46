@@ -856,6 +856,10 @@
       for (var b = 0; b < bars.length; b++) {
         if (bars[b].parentNode) bars[b].parentNode.removeChild(bars[b]);
       }
+      var orphans = document.querySelectorAll('.salim-pkg-crown-emblem, .salim-pkg-medal-emblem, .salim-vault-filigree-layer');
+      for (var o = 0; o < orphans.length; o++) {
+        if (orphans[o].parentNode) orphans[o].parentNode.removeChild(orphans[o]);
+      }
     }
   }
 
@@ -1862,16 +1866,20 @@
   }
 
   /* ---------- 8. ENHANCE STAGE SAFELY ---------- */
+  var wasOnChannelsStage = true;
   function enhanceStage() {
     var stage = document.querySelector('.salim-channels-stage');
     if (!isValidChannelsListStage(stage)) {
-      if (document.body && document.body.classList) {
-        document.body.classList.remove('salim-on-channels');
+      if (wasOnChannelsStage) {
+        wasOnChannelsStage = false;
+        if (document.body && document.body.classList) {
+          document.body.classList.remove('salim-on-channels');
+        }
+        cleanupOrphanEnhancements(null);
       }
-      cleanupOrphanEnhancements(null);
       return;
     }
-
+    wasOnChannelsStage = true;
     if (document.body && document.body.classList) {
       document.body.classList.add('salim-on-channels');
     }
@@ -2185,12 +2193,16 @@
     rafId = window.requestAnimationFrame(function () {
       rafId = 0;
       enhanceStage();
+      if (unreadState.activeChannelId || document.querySelector('[data-salim-chat-ch]')) {
+        renderInChatNewDivider();
+      }
     });
   }
 
   function isOwnMutation(mut) {
     var t = mut.target;
     if (t && t.nodeType === 1) {
+      if (t.closest && t.closest('.salim-nav-dock-wrap')) return true;
       if (t.getAttribute && t.getAttribute(ENH_ATTR) === '1') return true;
       if (
         t.closest &&
@@ -3042,9 +3054,6 @@
         for (var i = 0; i < muts.length; i++) {
           if (!isOwnMutation(muts[i])) {
             scheduleEnhance();
-            if (unreadState.activeChannelId || document.querySelector('[data-salim-chat-ch]')) {
-              window.requestAnimationFrame(renderInChatNewDivider);
-            }
             return;
           }
         }

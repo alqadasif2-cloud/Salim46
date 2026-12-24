@@ -81,6 +81,7 @@ import {
   getPushSystemDiagnostics,
   getPendingNotificationsForUser,
   sendTestPushToUser,
+  notifyOwnersOfGuestLogin,
 } from './fcm.ts';
 import { getAdminCredentialMode, isRunningOnVercel } from './gcpFirestoreAdmin.ts';
 import {
@@ -1396,6 +1397,113 @@ apiRouter.post('/fcm/unregister', async (req: Request, res: Response) => {
     return res.json({ success: true });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'فشل إلغاء رمز الجهاز' });
+  }
+});
+
+const GUEST_LOGIN_NOTIFY_COOLDOWN_MS = 60_000;
+const GUEST_LOGIN_IP_WINDOW_MS = 5 * 60_000;
+const GUEST_LOGIN_IP_MAX_REQUESTS = 10;
+const GUEST_ID_PATTERN = /^[a-zA-Z0-9_-]{3,120}$/;
+const recentGuestLoginAlerts = new Map<string, number>();
+const guestLoginIpBuckets = new Map<string, number[]>();
+
+function pruneGuestLoginRateLimits(now: number) {
+  if (recentGuestLoginAlerts.size > 500) {
+    for (const [k, ts] of recentGuestLoginAlerts.entries()) {
+      if (now - ts > GUEST_LOGIN_NOTIFY_COOLDOWN_MS) recentGuestLoginAlerts.delete(k);
+    }
+  }
+  if (guestLoginIpBuckets.size > 500) {
+    for (const [ip, hits] of guestLoginIpBuckets.entries()) {
+      const fresh = hits.filter((ts) => now - ts < GUEST_LOGIN_IP_WINDOW_MS);
+      if (fresh.length === 0) guestLoginIpBuckets.delete(ip);
+      else guestLoginIpBuckets.set(ip, fresh);
+    }
+  }
+}
+
+apiRouter.post('/auth/guest-login-notify', async (req: Request, res: Response) => {
+  try {
+    const rawGuestId = typeof req.body?.guestId === 'string' ? req.body.guestId.trim() : '';
+    const rawGuestNum = Number(req.body?.guestNumber);
+    if (!GUEST_ID_PATTERN.test(rawGuestId)) {
+      return res.status(400).json({ error: 'معرف الضيف غير صالح' });
+    }
+    if (!Number.isInteger(rawGuestNum) || rawGuestNum < 1 || rawGuestNum > 999_999) {
+      return res.status(400).json({ error: 'رقم الضيف غير صالح' });
+    }
+
+    const now = Date.now();
+    pruneGuestLoginRateLimits(now);
+
+    const lastAlertTs = recentGuestLoginAlerts.get(rawGuestId) || 0;
+    if (now - lastAlertTs < GUEST_LOGIN_NOTIFY_COOLDOWN_MS) {
+      return res.json({ ok: true, notified: false, deduped: true });
+    }
+
+    const forwardedFor = req.headers['x-forwarded-for'];
+    const clientIp = (
+      (typeof forwardedFor === 'string' ? forwardedFor.split(',')[0] : '') ||
+      req.socket.remoteAddress ||
+      'unknown'
+    )
+      .trim()
+      .slice(0, 64);
+
+    const ipHits = (guestLoginIpBuckets.get(clientIp) || []).filter(
+      (ts) => now - ts < GUEST_LOGIN_IP_WINDOW_MS
+    );
+    if (ipHits.length >= GUEST_LOGIN_IP_MAX_REQUESTS) {
+      return res.status(429).json({ error: 'تم تجاوز الحد المسموح للإشعارات مؤقتاً' });
+    }
+
+    ipHits.push(now);
+    guestLoginIpBuckets.set(clientIp, ipHits);
+    recentGuestLoginAlerts.set(rawGuestId, now);
+
+    const rawDisplayName =
+      typeof req.body?.displayName === 'string' ? req.body.displayName : '';
+    const sanitizedDisplayName = rawDisplayName
+      .replace(/[\u0000-\u001F\u007F<>]/g, '')
+      .trim()
+      .slice(0, 48);
+    const displayName = sanitizedDisplayName || `ضيف رقم ${rawGuestNum}`;
+    const isNewGuest = Boolean(req.body?.isNewGuest);
+
+    let ownerIds: number[] = [];
+    try {
+      const users = await getAllUsersList();
+      ownerIds = users
+        .filter(
+          (u) =>
+            u &&
+            (u.id === 1 || u.role === 'owner') &&
+            !u.isRestrictedAdmin &&
+            u.id !== 76 &&
+            u.id !== 77
+        )
+        .map((u) => Number(u.id))
+        .filter((id) => Number.isFinite(id) && id > 0);
+    } catch {}
+    if (ownerIds.length === 0) ownerIds = [1];
+
+    const result = await notifyOwnersOfGuestLogin({
+      guestId: rawGuestId,
+      guestNumber: rawGuestNum,
+      displayName,
+      isNewGuest,
+      ownerUserIds: ownerIds,
+    });
+
+    return res.json({
+      ok: true,
+      notified: true,
+      sentCount: result.sentCount,
+      queuedCount: result.queuedCount,
+    });
+  } catch (err: any) {
+    console.error('[Salim Push Route] /api/auth/guest-login-notify error:', err?.message || err);
+    return res.status(500).json({ error: 'فشل إرسال إشعار دخول الضيف' });
   }
 });
 

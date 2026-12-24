@@ -1672,6 +1672,91 @@ export async function sendTestPushToUser(
   };
 }
 
+export async function notifyOwnersOfGuestLogin(params: {
+  guestId: string;
+  guestNumber: number;
+  displayName?: string;
+  isNewGuest?: boolean;
+  ownerUserIds: number[];
+}): Promise<{ success: boolean; sentCount: number; queuedCount: number; cloudSynced: boolean }> {
+  const ownerIds = Array.from(
+    new Set((params.ownerUserIds || []).map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0 && id < 9_000_000))
+  );
+  if (ownerIds.length === 0) {
+    return { success: false, sentCount: 0, queuedCount: 0, cloudSynced: false };
+  }
+
+  const now = Date.now();
+  const guestNum = Math.floor(Number(params.guestNumber || 0));
+  const guestUid = 9_000_000 + guestNum;
+  const safeName = String(params.displayName || '').trim() || `ضيف رقم ${guestNum}`;
+  const isNew = Boolean(params.isNewGuest);
+  const title = isNew ? '👤 تسجيل دخول ضيف جديد' : '👤 عودة ضيف للتطبيق';
+  const body = isNew
+    ? `قام «${safeName}» بتسجيل الدخول كضيف جديد الآن.`
+    : `قام «${safeName}» بتسجيل الدخول مجدداً الآن.`;
+  const msgId = `guest_login_${params.guestId}_${now}`;
+
+  let cloudSynced = false;
+  if (firestoreClient && !isFirestoreRestBackoffActive()) {
+    try {
+      const notifId = `notif_guest_${now}_${guestNum}_${crypto.randomBytes(2).toString('hex')}`;
+      await firestoreClient
+        .collection(NOTIFICATIONS_COLLECTION)
+        .doc(notifId)
+        .set({
+          id: notifId,
+          type: 'guest_login',
+          title,
+          body,
+          senderId: guestUid,
+          senderName: safeName,
+          senderRole: 'guest',
+          chatType: 'private',
+          partnerId: guestUid,
+          privateChatWithUserId: guestUid,
+          guestId: params.guestId,
+          guestNumber: guestNum,
+          isNewGuest: isNew,
+          messageId: msgId,
+          targetUserIds: ownerIds,
+          fcmStatus: 'guest_login_dispatched',
+          timestamp: now,
+        });
+      cloudSynced = true;
+    } catch (err: any) {
+      console.warn('[Salim FCM] Could not persist guest login notification to Firestore:', err?.message || err);
+    }
+  }
+
+  const res = await sendNotificationToUsers(ownerIds, {
+    title,
+    body,
+    chatType: 'private',
+    data: {
+      type: 'guest_login',
+      messageType: 'guest_login',
+      chatType: 'private',
+      partnerId: String(guestUid),
+      senderId: String(guestUid),
+      senderName: safeName,
+      guestId: params.guestId,
+      guestNumber: String(guestNum),
+      isNewGuest: isNew ? '1' : '0',
+      messageId: msgId,
+      timestamp: String(now),
+    },
+  });
+
+  return {
+    success: Boolean(res.success || cloudSynced),
+    sentCount: res.sentCount,
+    queuedCount: res.queuedCount || 0,
+    cloudSynced,
+  };
+}
+
+
 export async function getPendingNotificationsForUser(
   userId: number,
   sinceTs = 0,
